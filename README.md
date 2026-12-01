@@ -263,9 +263,11 @@ To report a security vulnerability, please see our [Security Policy](SECURITY.md
 
 ---
 
-## Acknowledgments
+## Maintainer & Acknowledgments
 
-Kalpak is forked from [Kemal](https://github.com/kemalcr/kemal) created by [Serdar Doğruyol](https://github.com/sdogruyol) and its contributors, with early inspiration from Manas's [Frank](https://github.com/manastech/frank).
+**Kalpak** is developed and maintained by [Mehmet Burak Muştu (@brkmustu)](https://github.com/brkmustu).
+
+Kalpak is forked from [Kemal](https://github.com/kemalcr/kemal), originally created by [Serdar Doğruyol](https://github.com/sdogruyol) and its contributors, with early inspiration from Manas's [Frank](https://github.com/manastech/frank).
 
 ---
 
