@@ -1,14 +1,14 @@
-# Contributing to Kemal
+# Contributing to Kalpak
 
-Thank you for your interest in contributing to Kemal! We love pull requests from everyone.
+Thank you for your interest in contributing to **Kalpak**! We welcome bug reports, benchmarks, and pull requests.
 
 ## Getting Started
 
 1. **Fork** the repository on GitHub.
 2. **Clone** your fork locally:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/kemal.git
-   cd kemal
+   git clone https://github.com/YOUR_USERNAME/kalpak.git
+   cd kalpak
    ```
 3. **Install dependencies**:
    ```bash
@@ -17,15 +17,16 @@ Thank you for your interest in contributing to Kemal! We love pull requests from
 
 ## Running Tests
 
-Before submitting a pull request, please ensure that all tests pass.
+Before submitting a pull request, ensure all tests pass in both single-worker and multi-worker modes:
 
 ```bash
 crystal spec
+KEMAL_SPEC_WORKERS=4 crystal spec
 ```
 
 ## Code Style
 
-Kemal follows the standard Crystal code style. Please ensure your code is formatted correctly before committing.
+Kalpak follows the standard Crystal code style. Format your code before committing:
 
 ```bash
 crystal tool format
@@ -33,19 +34,15 @@ crystal tool format
 
 ## Quality Checks (Before Opening PR)
 
-Please run formatting, lint, and tests in this order:
+Run formatting, lint, tests, and allocation checks:
 
 ```bash
-crystal tool format
+crystal tool format --check
 bin/ameba
-crystal spec
+KEMAL_SPEC_WORKERS=4 crystal spec
 ```
 
-Optional one-liner:
-
-```bash
-crystal tool format && bin/ameba && crystal spec
-```
+For performance changes, include before/after numbers from [`benchmarks/alloc_profile.cr`](benchmarks/alloc_profile.cr).
 
 ## Submitting a Pull Request
 
@@ -58,31 +55,17 @@ crystal tool format && bin/ameba && crystal spec
    ```bash
    git push origin my-new-feature
    ```
-4. Open a **Pull Request** on the main Kemal repository.
-5. Describe your changes and link to any relevant issues.
+4. Open a **Pull Request** on GitHub and link any relevant issues or benchmark results.
 
 ### Pull Request Checklist
 
 - [ ] Code is formatted with `crystal tool format`
 - [ ] Lint checks pass (`bin/ameba`)
-- [ ] Specs pass (`crystal spec`)
+- [ ] Specs pass (`crystal spec` and `KEMAL_SPEC_WORKERS=4 crystal spec`)
 - [ ] New behavior is covered by specs
-- [ ] Changelog is updated when needed
-
-## Reporting Bugs
-
-If you find a bug, please open an issue on GitHub with:
-- A clear title and description.
-- Steps to reproduce the issue.
-- The version of Kemal and Crystal you are using.
+- [ ] Benchmarks verified if touching a hot path
 
 ## Reporting Security Vulnerabilities
 
 Please do **not** open a public GitHub issue for security vulnerabilities.
 See our [Security Policy](SECURITY.md) for how to report them privately.
-
-## Feature Requests
-
-We welcome new ideas! Please open an issue to discuss your feature request before implementing it.
-
-Thank you for contributing to Kemal! 🚀

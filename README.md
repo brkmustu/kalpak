@@ -1,16 +1,21 @@
-[![Kemal](https://avatars3.githubusercontent.com/u/15321198?v=3&s=200)](http://kemalcr.com)
+<p align="center">
+  <img src="assets/kalpak-logo.png" alt="Kalpak" width="180">
+</p>
 
-# Kemal - Fast, Effective, Simple Web Framework for Crystal
+<h1 align="center">Kalpak</h1>
 
-Build web applications and APIs with minimal code. 3.8k+ ⭐, 5M+ downloads since 2015.
+<p align="center">
+  <strong>Fast, Multi-Core, Simple Web Framework for Crystal</strong>
+</p>
 
-[![Stars](https://img.shields.io/github/stars/kemalcr/kemal?style=flat-square&label=%20&color=gold)](https://github.com/kemalcr/kemal)
-[![CI](https://github.com/kemalcr/kemal/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/kemalcr/kemal/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/kemalcr/kemal?style=flat-square)](https://github.com/kemalcr/kemal/releases)
-![Downloads](https://img.shields.io/badge/Downloads-5M%2B-gold?style=flat-square)
-![Crystal](https://img.shields.io/badge/Crystal-1.19+-%23000?style=flat-square&logo=crystal)
-[![License](https://img.shields.io/github/license/kemalcr/kemal?style=flat-square)](LICENSE)
-![Built with Crystal](https://img.shields.io/badge/Built%20with-Crystal-776791?style=flat-square&logo=crystal)
+<p align="center">
+  <a href="https://github.com/brkmustu/kalpak"><img src="https://img.shields.io/github/stars/brkmustu/kalpak?style=flat-square&label=%20&color=gold" alt="Stars"></a>
+  <img src="https://img.shields.io/badge/Crystal-1.19%2B-%23000?style=flat-square&logo=crystal" alt="Crystal">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/brkmustu/kalpak?style=flat-square" alt="License"></a>
+  <img src="https://img.shields.io/badge/Built%20with-Crystal-776791?style=flat-square&logo=crystal" alt="Built with Crystal">
+</p>
+
+> **Fork & Compatibility Note:** **Kalpak** is a performance-focused fork of [Kemal](https://github.com/kemalcr/kemal). To preserve drop-in compatibility with existing Kemal applications and ecosystem shards, internal module and DSL names (`require "kemal"`, `Kemal.run`, `Kemal.config`) are intentionally kept intact while core routing, allocation paths, and multi-core execution are modernized.
 
 ---
 
@@ -22,11 +27,11 @@ Build web applications and APIs with minimal code. 3.8k+ ⭐, 5M+ downloads sinc
    cd my-app
    ```
 
-2. **Add Kemal to `shard.yml`**
+2. **Add Kalpak to `shard.yml`**
    ```yaml
    dependencies:
      kemal:
-       github: kemalcr/kemal
+       github: brkmustu/kalpak
    ```
 
 3. **Write your app** - replace `src/my-app.cr` with:
@@ -38,8 +43,7 @@ Build web applications and APIs with minimal code. 3.8k+ ⭐, 5M+ downloads sinc
    end
 
    get "/api" do |env|
-     env.response.content_type = "application/json"
-     {status: "ok"}.to_json
+     env.json({status: "ok"})
    end
 
    Kemal.run
@@ -51,102 +55,119 @@ Build web applications and APIs with minimal code. 3.8k+ ⭐, 5M+ downloads sinc
    crystal run src/my-app.cr
    ```
 
-Visit http://localhost:3000 - done in under a minute. 🚀
+Visit `http://localhost:3000` - done in under a minute.
+
+### Multi-Core & Cluster Mode
+
+Scale across CPU cores out of the box using Crystal `1.21+` `ExecutionContext::Parallel` (`:threads`) or isolated `SO_REUSEPORT` worker processes (`:processes`):
+
+```bash
+# Run with 8 SO_REUSEPORT worker processes (recommended for maximum HTTP throughput)
+./my-app -w 8 --worker-mode processes
+
+# Or use multi-threaded fiber scheduling (ExecutionContext::Parallel)
+./my-app -w auto --worker-mode threads
+```
+
+Or configure directly in code:
+
+```crystal
+Kemal.config.workers = 8 # or :auto
+Kemal.config.worker_mode = :processes
+Kemal.run
+```
 
 ---
 
-## Why Kemal?
+## Why Kalpak?
 
 | Problem | Solution |
 |---------|----------|
-| "I want C-level performance with Ruby-like syntax" | Crystal + Kemal - fast by default |
-| "I need WebSocket support out of the box" | Built-in, no extra gems |
-| "Building a JSON API" | Native JSON handling, minimal boilerplate |
-| "I want a framework that stays out of my way" | No forced ORM, no magic, just Crystal |
+| "I want C-level performance with Ruby-like syntax" | Crystal + Kalpak's lock-free hybrid router |
+| "I need multi-core scaling without losing single-binary deploys" | Built-in `SO_REUSEPORT` cluster & `ExecutionContext` support |
+| "I need WebSocket & SSE support out of the box" | Built-in, zero-cost fast-path when unused |
+| "Building a high-throughput JSON API" | Non-chunked streaming `env.json` with `Content-Length` |
+| "I want a framework that stays out of my way" | No forced ORM, no magic, strict RFC & security hardening |
 
 ---
 
 ## Key Features
 
-- 🚀 **High-performance by default** - Built on Crystal with a thin abstraction layer
-- 🌐 **Full REST & HTTP support** - All HTTP verbs with a straightforward routing DSL
-- 🔌 **WebSocket & real-time** - First-class WebSocket support
-- 📦 **JSON-first APIs** - Native JSON handling
-- 🗄️ **Static assets** - Serve files efficiently from the same application
-- 📝 **Template engine** - Built-in ECR template engine
-- 🔒 **Composable middleware** - Logging, auth, rate limiting, metrics
-- 🎯 **Ergonomic request/response** - Simple params, headers, cookies via context
-- 🍪 **Session management** - Production-ready via kemal-session
+- **Lock-free hybrid routing** - Method-indexed static hash tables + zero-allocation stack `RouteMatch` trie for dynamic parameters
+- **Multi-core ready** - Native `SO_REUSEPORT` multi-process cluster supervisor and Crystal `1.21+` `ExecutionContext::Parallel` thread scaling
+- **Allocation-conscious core** - Lazy request context storage & param parsing, sharded cache-line padded in-flight tracking, and non-raising `404`/`405` dispatch
+- **Non-chunked streaming JSON** - `env.json` streams directly to the response buffer without premature chunked flushes or intermediate `String` allocations
+- **Full REST & HTTP support** - All HTTP verbs (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `QUERY` RFC 10008) with a concise routing DSL
+- **WebSocket & SSE built-in** - First-class real-time support with zero overhead on standard HTTP traffic
+- **Static assets** - Efficient static file serving with `If-Range`, `ETag`, pre-compressed `.gz` negotiation, and optional startup path indexing (`cache_index`)
+- **Template engine** - Built-in compile-time ECR template rendering
+- **Composable middleware** - Logging, auth, rate limiting, `use "/prefix"`, `before_*` / `after_*` filters, and modular `Kemal::Router` mounting
 
 ---
 
 ## Performance
 
-Kemal is built on Crystal. It compiles to native code and starts instantly.
+Kalpak compiles to a small native binary (`~2 MB`) with instant cold start (`<10 ms`) and scales linearly across cores via `SO_REUSEPORT`.
 
-| Test | Results |
-|------|---------|
-| **JSON serialization** (100 conn) | ~50,000 req/sec |
-| **Hello World** (100 conn) | ~85,000 req/sec |
-| **Static file serving** | ~40,000 req/sec |
-| **Memory per request** | ~0.5 KB |
-| **Binary size** | ~2 MB (with dependencies) |
+Measured on Linux `x86_64` (`Crystal 1.22.3`, `--release --no-debug`, `oha -z 3s -c 128`, HTTP/1.1 keep-alive):
 
-No JVM, no Node, no Ruby VM. Just a native binary.
+| Endpoint | 1 Worker | 8 Threads (`ExecutionContext`) | 8 Processes (`SO_REUSEPORT`) | Latency (`p50` @ 8p) |
+| :--- | ---: | ---: | ---: | ---: |
+| **`GET /`** (Plaintext) | ~104K–117K req/sec | ~125K req/sec | **~420K–624K req/sec** | **0.21 ms** |
+| **`GET /json`** (JSON) | ~96K req/sec | ~111K req/sec | **~350K req/sec** | **0.26 ms** |
+| **`GET /users/:id`** (Dynamic param + JSON) | ~87K req/sec | ~96K req/sec | **~257K req/sec** | **0.31 ms** |
+| **`POST /users/:id?expand=true`** (Body + Query + Param) | ~55K req/sec | ~101K req/sec | **~186K req/sec** | **0.46 ms** |
+
+See the full report in [`docs/benchmarks.md`](docs/benchmarks.md), including in-process `GC.stats` allocation profiles (`+159.8 B` net framework overhead per plaintext request, `98.2%` of raw `HTTP::Server::Context` speed) and Crystal `stdlib` baselines.
 
 ---
 
-## How Kemal compares
+## How Kalpak compares
 
-| Feature | Kemal | Sinatra | Flask | Express |
-|---------|:-----:|:-------:|:-----:|:-------:|
-| **Performance** (req/sec) | ~85K | ~5K | ~3K | ~15K |
-| **WebSocket** built-in | ✅ | - | - | - |
+| Feature | Kalpak | Sinatra | Flask | Express |
+|---------|:------:|:-------:|:-----:|:-------:|
+| **Performance** (req/sec) | ~104K–624K | ~5K | ~3K | ~15K |
+| **Multi-core scaling** | Native (`SO_REUSEPORT` / Threads) | Process | Process | Cluster |
+| **WebSocket & SSE** built-in | ✅ | - | - | - |
 | **Single binary deploy** | ✅ | - | - | - |
-| **JSON handling** | Native | Gem | Extension | Native |
+| **JSON handling** | Streaming native | Gem | Extension | Native |
 | **Type safety** | ✅ | - | - | - |
-| **Concurrency** | Fibers | Threads | Threads | Async |
+| **Concurrency** | Fibers + Multi-Core | Threads | Threads | Async |
 
 ---
 
 ## Philosophy
 
-Kemal aims to be a simple, fast and reliable foundation for building production-grade web applications and APIs in Crystal.
+Kalpak aims to be a simple, fast, and reliable foundation for building production-grade web applications and APIs in Crystal.
 
 - **Simple core, powerful building blocks** - The core is intentionally simple. Most power comes from Crystal and middleware, not hidden magic.
-- **Performance as a baseline** - Crystal's native speed means high performance is the default. Kemal keeps abstractions thin.
+- **Performance without compromise** - Thin abstractions, minimal allocations, and multi-core readiness without sacrificing RFC correctness or security.
 - **Minimal assumptions, maximum flexibility** - No forced ORM, template engine, or project layout. Choose your own tools.
-- **Batteries within reason** - Ships with essentials (routing, middleware, templates, static files) while keeping advanced concerns in separate shards.
-
----
-
-## Learning Resources
-
-- 📚 [Official Documentation](http://kemalcr.com)
-- 💻 [Example Applications](https://github.com/kemalcr/kemal/tree/master/examples)
-- 🚀 [Kemal Guide](http://kemalcr.com/guide/)
-- 💻 [Kemal By Example](https://github.com/sdogruyol/kemal-by-example)
-- 💬 [Community Chat](https://discord.gg/prSVAZJEpz)
+- **Batteries within reason** - Ships with essentials (routing, middleware, templates, static files, clustering) while keeping advanced concerns in separate shards.
 
 ---
 
 ## FAQ
 
-**Is Kemal production ready?**
+**Is Kalpak compatible with existing Kemal code?**
 
-Yes. Kemal has been used in production since 2015 with 5M+ downloads.
+Yes. Existing `require "kemal"`, `Kemal.run`, `Kemal.config`, filters, routers, and Kemal ecosystem shards work without code changes.
 
-**Does Kemal support WebSocket?**
+**How do I enable multi-core mode?**
 
-Yes, built-in. No extra dependencies needed.
+Pass `-w 8 --worker-mode processes` on the CLI or set `Kemal.config.workers = :auto` and `Kemal.config.worker_mode = :processes` in code. Use `:threads` when shared in-memory state across requests is required, and `:processes` (`SO_REUSEPORT`) for maximum HTTP/JSON throughput with isolated GC heaps.
 
-**Can I build a REST API with Kemal?**
+**Does Kalpak support WebSocket and SSE?**
 
-Yes. JSON handling is built-in. Return hashes or JSON directly from routes.
+Yes, both `ws` and `sse` are built-in with no extra dependencies. When no `ws` routes are registered, `WebSocketHandler` exits in O(1) with zero allocations on HTTP traffic.
 
-**Does Kemal support the HTTP QUERY method?**
+**Can I build a REST API with Kalpak?**
 
-Yes. QUERY ([RFC 10008](https://www.rfc-editor.org/rfc/rfc10008)) is a safe, idempotent method that carries the query in the request body instead of the URL:
+Yes. Use `env.json(...)` to stream JSON directly to the response buffer with proper `Content-Length` headers.
+
+**Does Kalpak support the HTTP QUERY method?**
+
+Yes. `QUERY` ([RFC 10008](https://www.rfc-editor.org/rfc/rfc10008)) is a safe, idempotent method that carries the query in the request body instead of the URL:
 
 ```crystal
 query "/search" do |env|
@@ -155,11 +176,11 @@ query "/search" do |env|
 end
 ```
 
-`before_query` / `after_query` filters and `Kemal::Router#query` work like every other verb. A QUERY request that has a body but no `Content-Type` header is rejected with `400` per the RFC.
+`before_query` / `after_query` filters and `Kemal::Router#query` work like every other verb. A `QUERY` request that has a body but no `Content-Type` header is rejected with `400` per the RFC.
 
 **What happens when a path exists but the request method doesn't match?**
 
-Kemal answers `405 Method Not Allowed` with an `Allow` header listing the methods that path does accept, per [RFC 9110 §15.5.6](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.6). A path that isn't routed at all is still a `404`.
+Kalpak answers `405 Method Not Allowed` with an `Allow` header listing the methods that path does accept, per [RFC 9110 §15.5.6](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.6). A path that isn't routed at all is still a `404`.
 
 ```crystal
 get "/posts" do
@@ -170,7 +191,7 @@ end
 # GET  /nope   -> 404
 ```
 
-`HEAD` is included in `Allow` wherever a `GET` route exists, since Kemal serves `HEAD` from the `GET` route. Register `error 405` to customize the body — the `Allow` header is set before your handler runs, so the handler owns the body but cannot drop the header the RFC requires.
+`HEAD` is included in `Allow` wherever a `GET` route exists, since Kalpak serves `HEAD` from the `GET` route. Register `error 405` to customize the body — the `Allow` header is set before your handler runs, so the handler owns the body but cannot drop the header the RFC requires.
 
 ```crystal
 error 405 do |env|
@@ -200,7 +221,7 @@ NOTE: Put authentication in `before_all` or in middleware rather than in a path-
 
 **What does a user see when a route raises?**
 
-In the `development` environment, a page with the exception, its backtrace and source, the response headers and cookies. In every other environment — `production`, `staging`, `test`, or a value Kemal has never heard of — a static "Kemal has encountered an error" page that says nothing about the failure. The environment comes from `KEMAL_ENV` and defaults to `development`.
+In the `development` environment, a page with the exception, its backtrace and source, the response headers and cookies. In every other environment — `production`, `staging`, `test`, or an unrecognized value — a static "Kemal has encountered an error" page that says nothing about the failure. The environment comes from `KEMAL_ENV` and defaults to `development`.
 
 ```crystal
 # Show the development page in another environment, or never show it.
@@ -208,100 +229,33 @@ Kemal.config.show_exceptions = true
 Kemal.config.show_exceptions = false
 ```
 
-Register `error 500` to render your own page instead; the setting only decides between Kemal's two built-in ones.
+Register `error 500` to render your own page instead; the setting only decides between the two built-in ones.
 
 **Can I use `before_all` in my specs?**
 
-Yes. Kemal's `before_all` and `after_all` share their names with the `describe`-level hooks of Crystal's `spec` library, and as top-level definitions they take precedence. Called inside a `describe` block they act as the spec hooks — the block runs once around the group's examples — so a spec file reads the same with or without Kemal loaded. Called anywhere else, including inside an example, they register Kemal's filter.
+Yes. Top-level `before_all` and `after_all` share their names with the `describe`-level hooks of Crystal's `spec` library. Called inside a `describe` block they act as spec hooks; called anywhere else, including inside an `it` example, they register a request filter.
 
 ```crystal
 describe "Users" do
   before_all { seed_users }   # the spec hook: once, before the examples
 
   it "lists them" do
-    before_all { |env| env.set "user", "bob" }   # Kemal's filter, for this example's requests
+    before_all { |env| env.set "user", "bob" }   # Request filter for this example
     get "/users" { |env| env.get("user").to_s }
     call_request_on_app(HTTP::Request.new("GET", "/users")).body.should eq("bob")
   end
 end
 ```
 
-**Does Kemal work with any ORM?**
+**Does Kalpak work with any ORM?**
 
 Yes. You can use any Crystal ORM or database library. No forced dependencies.
-
-**How is Kemal different from Sinatra / Flask / Express?**
-
-Kemal compiles to a native binary with Crystal. You get C-like performance, type safety, and single-binary deployment. Sinatra and Flask are interpreted. Express runs on Node's event loop.
-
----
-
-## Sponsors
-
-If Kemal helps you or your company, consider [sponsoring](https://github.com/sponsors/sdogruyol). Your support helps me maintain Kemal and build the Crystal ecosystem full time.
-
-[![Sponsor](https://img.shields.io/badge/Sponsor-30363D?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/sdogruyol)
-
-### Corporate
-
-<p align="center">
-  <a href="https://marsus.com">
-    <img src="https://github.com/marsus-com.png?size=280" width="140" alt="Marsus"><br>
-    Marsus
-  </a>
-</p>
-
-### Crystal Champions
-
-<p align="center">
-  <a href="https://github.com/f">
-    <img src="https://github.com/f.png?size=160" width="80" alt="Fatih Kadir Akın"><br>
-    Fatih Kadir Akın
-  </a>
-</p>
-
-### Backers
-
-<table align="center">
-  <tr>
-    <td align="center">
-      <a href="https://github.com/pyrsmk">
-        <img src="https://github.com/pyrsmk.png?size=120" width="56" alt="Aurélien Delogu"><br>
-        Aurélien Delogu
-      </a>
-    </td>
-    <td align="center">
-      <a href="https://github.com/JadeKharats">
-        <img src="https://github.com/JadeKharats.png?size=120" width="56" alt="David YOTEAU"><br>
-        David YOTEAU
-      </a>
-    </td>
-    <td align="center">
-      <a href="https://github.com/mvatansever">
-        <img src="https://github.com/mvatansever.png?size=120" width="56" alt="Mesut Vatansever"><br>
-        Mesut Vatansever
-      </a>
-    </td>
-  </tr>
-</table>
-
-### Supporters
-
-<p align="center">
-  <a href="https://github.com/treagod"><img src="https://github.com/treagod.png?size=80" width="40" alt="Marvin Ahlgrimm"></a>
-  <a href="https://github.com/hahwul"><img src="https://github.com/hahwul.png?size=80" width="40" alt="hahwul"></a>
-  <a href="https://github.com/jwoertink"><img src="https://github.com/jwoertink.png?size=80" width="40" alt="Jeremy Woertink"></a>
-  <a href="https://github.com/laktosterror"><img src="https://github.com/laktosterror.png?size=80" width="40" alt="laktosterror"></a>
-  <a href="https://github.com/luislavena"><img src="https://github.com/luislavena.png?size=80" width="40" alt="Luis Lavena"></a>
-  <a href="https://github.com/nbrandaleone"><img src="https://github.com/nbrandaleone.png?size=80" width="40" alt="Nick Brandaleone"></a>
-  <a href="https://github.com/tarikcayir"><img src="https://github.com/tarikcayir.png?size=80" width="40" alt="Tarık Çayır"></a>
-</p>
 
 ---
 
 ## Contributing
 
-We love contributions! Please read our [Contributing Guide](CONTRIBUTING.md).
+We welcome contributions! Please read our [Contributing Guide](CONTRIBUTING.md).
 
 ## Security
 
@@ -311,7 +265,7 @@ To report a security vulnerability, please see our [Security Policy](SECURITY.md
 
 ## Acknowledgments
 
-Special thanks to Manas for their work on [Frank](https://github.com/manastech/frank).
+Kalpak is forked from [Kemal](https://github.com/kemalcr/kemal) created by [Serdar Doğruyol](https://github.com/sdogruyol) and its contributors, with early inspiration from Manas's [Frank](https://github.com/manastech/frank).
 
 ---
 
