@@ -396,6 +396,7 @@ module Kemal
     end
 
     getter cached_routes
+    property direct_error_handler : ExceptionHandler?
 
     # Setter is synchronized for thread-safety when specs reset the cache.
     def cached_routes=(cache : LRUCache(String, Radix::Result(Route)))
@@ -421,6 +422,7 @@ module Kemal
       @custom_static_routes = Hash(String, Hash(String, Route)).new
       @custom_dynamic_trees = Hash(String, Radix::Tree(Route)).new
       @routes_getter_used = false
+      @direct_error_handler = nil
       @cached_routes = LRUCache(String, Radix::Result(Route)).new(Kemal.config.max_route_cache_size)
       @cache_mutex = Mutex.new
     end
@@ -613,7 +615,15 @@ module Kemal
         # request method is a 405, not a 404.
         allowed = allowed_methods(path)
         unless allowed.empty? || allowed.includes?(method)
+          if eh = @direct_error_handler
+            eh.handle_method_not_allowed(context, allowed)
+            return context
+          end
           raise Kemal::Exceptions::MethodNotAllowed.new(context, allowed)
+        end
+        if eh = @direct_error_handler
+          eh.handle_route_not_found(context)
+          return context
         end
         raise Kemal::Exceptions::RouteNotFound.new(context)
       end

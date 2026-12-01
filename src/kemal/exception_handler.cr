@@ -46,6 +46,32 @@ module Kemal
       render_500(context, ex, Kemal.config.show_exceptions?)
     end
 
+    # :nodoc:
+    # Fast-path 404 dispatch invoked directly by `RouteHandler` when
+    # `always_rescue` is enabled, avoiding stack-unwinding exception overhead.
+    def handle_route_not_found(context : HTTP::Server::Context) : Nil
+      if Kemal.config.error_handlers.has_key?(404)
+        call_exception_with_status_code(context, Kemal::Exceptions::RouteNotFound.new(context), 404)
+      else
+        call_default_status(context, 404, "Not Found")
+      end
+    end
+
+    # :nodoc:
+    # Fast-path 405 dispatch invoked directly by `RouteHandler` when
+    # `always_rescue` is enabled, avoiding stack-unwinding exception overhead.
+    def handle_method_not_allowed(context : HTTP::Server::Context, allowed : Array(String)) : Nil
+      unless allowed.empty? || context.response.closed? || context.response.headers_sent?
+        context.response.headers["Allow"] = allowed.join(", ")
+      end
+
+      if Kemal.config.error_handlers.has_key?(405)
+        call_exception_with_status_code(context, Kemal::Exceptions::MethodNotAllowed.new(context, allowed), 405)
+      else
+        call_default_status(context, 405, "Method Not Allowed")
+      end
+    end
+
     # Calls the given error handler with the current exception
     #
     # The logic for validating that the current exception should be handled
@@ -105,6 +131,10 @@ module Kemal
     # Renders a plain-text response for exceptions with a fixed status code
     # when no custom error handler is registered for that code.
     private def call_default_exception(context : HTTP::Server::Context, exception : Exception, status_code : Int32)
+      call_default_status(context, status_code, exception.message)
+    end
+
+    private def call_default_status(context : HTTP::Server::Context, status_code : Int32, message : String?)
       return if end_connection_if_sent?(context)
       context.response.discard_unsent_body
 
@@ -114,7 +144,7 @@ module Kemal
       # describes the text below.
       context.response.content_type = "text/plain"
       context.response.status_code = status_code
-      context.response.print exception.message if exception.message
+      context.response.print message if message
       context
     end
 

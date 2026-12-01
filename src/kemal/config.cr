@@ -158,6 +158,7 @@ module Kemal
       @max_ranges = 16
       @websocket_allowed_origins = [] of String
       @show_exceptions = nil
+      Kemal::RouteHandler::INSTANCE.direct_error_handler = nil
       HANDLERS.clear
       CUSTOM_HANDLERS.clear
       FILTER_HANDLERS.clear
@@ -249,6 +250,9 @@ module Kemal
         handler = @error_handler ||= Kemal::ExceptionHandler.new
         HANDLERS.insert(@handler_position, handler)
         @handler_position += 1
+        Kemal::RouteHandler::INSTANCE.direct_error_handler = handler
+      else
+        Kemal::RouteHandler::INSTANCE.direct_error_handler = nil
       end
     end
 

@@ -29,8 +29,15 @@ module Kemal
       end
     end
 
-    @cached_date = Atomic(String).new("")
-    @date_ticker_started = Atomic(UInt8).new(0_u8)
+    private class CachedDate
+      getter unix : Int64
+      getter value : String
+
+      def initialize(@unix : Int64, @value : String)
+      end
+    end
+
+    @cached_date = Atomic(CachedDate).new(CachedDate.new(Int64::MIN, ""))
 
     # Requests that have entered the chain and not yet left it. `Kemal.run` waits for
     # this to reach zero after the listeners close, so that a shutdown does not cut off
@@ -79,27 +86,14 @@ module Kemal
     end
 
     private def date_header : String
+      now = Time.utc
+      epoch = now.to_unix
       cached = @cached_date.get
-      return cached unless cached.empty?
+      return cached.value if cached.unix == epoch
 
-      start_date_ticker!
-      @cached_date.get
-    end
-
-    private def start_date_ticker! : Nil
-      if @date_ticker_started.compare_and_set(0_u8, 1_u8)[1]
-        @cached_date.set(HTTP.format_time(Time.utc))
-        spawn(name: "kemal-date-ticker") do
-          loop do
-            sleep 500.milliseconds
-            @cached_date.set(HTTP.format_time(Time.utc))
-          end
-        end
-      else
-        while @cached_date.get.empty?
-          Fiber.yield
-        end
-      end
+      formatted = HTTP.format_time(now)
+      @cached_date.set(CachedDate.new(epoch, formatted))
+      formatted
     end
   end
 end
