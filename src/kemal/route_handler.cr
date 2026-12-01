@@ -120,12 +120,280 @@ module Kemal
     end
   end
 
+  enum HTTPMethod : UInt8
+    GET     = 0
+    HEAD    = 1
+    POST    = 2
+    PUT     = 3
+    PATCH   = 4
+    DELETE  = 5
+    OPTIONS = 6
+    QUERY   = 7
+    OTHER   = 8
+  end
+
+  # Stack-allocated match result for the hot request path, holding up to 4 URL
+  # params inline so static and typical parametric routes avoid heap allocations.
+  struct RouteMatch
+    MAX_INLINE_PARAMS = 4
+
+    property route : Route?
+    @inline_params = StaticArray({String, String}, 4).new({"", ""})
+    @inline_count : UInt8 = 0_u8
+    @overflow_params : Hash(String, String)? = nil
+
+    def initialize(@route : Route? = nil)
+    end
+
+    def found? : Bool
+      !@route.nil?
+    end
+
+    def payload : Route
+      @route.not_nil!
+    end
+
+    def add_param(key : String, value : String) : Nil
+      if @inline_count < MAX_INLINE_PARAMS
+        @inline_params[@inline_count] = {key, value}
+        @inline_count += 1_u8
+      else
+        (@overflow_params ||= Hash(String, String).new)[key] = value
+      end
+    end
+
+    def build_params_hash? : Hash(String, String)?
+      return nil if @inline_count == 0_u8 && @overflow_params.nil?
+
+      overflow = @overflow_params
+      cap = @inline_count.to_i32 + (overflow ? overflow.size : 0)
+      hash = Hash(String, String).new(initial_capacity: cap)
+      @inline_count.to_i32.times do |i|
+        k, v = @inline_params.unsafe_fetch(i)
+        hash[k] = v
+      end
+      if overflow
+        overflow.each { |k, v| hash[k] = v }
+      end
+      hash
+    end
+
+    def build_params_hash : Hash(String, String)
+      build_params_hash? || ({} of String => String)
+    end
+
+    def self.from_radix(result : Radix::Result(Route)) : RouteMatch
+      return RouteMatch.new unless result.found?
+
+      match = RouteMatch.new(result.payload)
+      result.params.each do |k, v|
+        match.add_param(k, v)
+      end
+      match
+    end
+  end
+
   class RouteHandler
     include HTTP::Handler
 
+    private KNOWN_METHOD_COUNT = 8
+    private KNOWN_METHOD_NAMES = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "QUERY"}
+
+    # Zero-allocation segment trie for standard `:param` and `*glob` routes.
+    private class DynamicTrie
+      private class Node
+        property route : Route?
+        property param_name : String
+        getter literal_children : Array({String, Node})
+        property param_child : Node?
+        property glob_child : Node?
+
+        def initialize(@param_name : String = "")
+          @route = nil
+          @literal_children = [] of {String, Node}
+          @param_child = nil
+          @glob_child = nil
+        end
+      end
+
+      @root = Node.new
+
+      def self.standard_dynamic_path?(path : String) : Bool
+        return false unless path.starts_with?('/')
+
+        trimmed = path.size > 1 && path.ends_with?('/') ? path[0...-1] : path
+        parts = trimmed[1..].split('/')
+        parts.each_with_index do |seg, idx|
+          return false if seg.empty? && parts.size > 1
+          if seg.starts_with?(':')
+            name = seg[1..]
+            return false if name.empty? || name.includes?(':') || name.includes?('*')
+          elsif seg.starts_with?('*')
+            return false unless idx == parts.size - 1
+            name = seg[1..]
+            return false if name.includes?(':') || name.includes?('*')
+          else
+            return false if seg.includes?(':') || seg.includes?('*')
+          end
+        end
+        true
+      end
+
+      def add(path : String, route : Route) : Bool
+        trimmed = path.size > 1 && path.ends_with?('/') ? path[0...-1] : path
+        segments = trimmed == "/" ? ([] of String) : trimmed[1..].split('/')
+
+        node = @root
+        segments.each do |seg|
+          if seg.starts_with?(':')
+            name = seg[1..]
+            if child = node.param_child
+              return false if child.param_name != name
+              node = child
+            else
+              child = Node.new(name)
+              node.param_child = child
+              node = child
+            end
+          elsif seg.starts_with?('*')
+            name = seg[1..]
+            return false if node.glob_child
+            glob = Node.new(name)
+            glob.route = route
+            node.glob_child = glob
+            return true
+          else
+            found = nil.as(Node?)
+            node.literal_children.each do |lit, child|
+              if lit == seg
+                found = child
+                break
+              end
+            end
+            unless found
+              found = Node.new
+              node.literal_children << {seg, found}
+            end
+            node = found
+          end
+        end
+
+        node.route = route
+        true
+      end
+
+      def find(path : String) : RouteMatch
+        match = RouteMatch.new
+        return match unless path.starts_with?('/')
+
+        bytes = path.to_slice
+        effective_end = bytes.size > 1 && bytes.unsafe_fetch(bytes.size - 1) == '/'.ord.to_u8 ? bytes.size - 1 : bytes.size
+        match_node(@root, path, bytes, 1, effective_end, pointerof(match))
+        match
+      end
+
+      def matches?(path : String) : Bool
+        return false unless path.starts_with?('/')
+
+        bytes = path.to_slice
+        effective_end = bytes.size > 1 && bytes.unsafe_fetch(bytes.size - 1) == '/'.ord.to_u8 ? bytes.size - 1 : bytes.size
+        matches_node?(@root, bytes, 1, effective_end)
+      end
+
+      private def match_node(node : Node, path : String, bytes : Bytes, pos : Int32, effective_end : Int32, match : Pointer(RouteMatch)) : Bool
+        if pos >= effective_end
+          if r = node.route
+            match.value.route = r
+            return true
+          end
+          return false
+        end
+
+        seg_end = pos
+        slash = '/'.ord.to_u8
+        while seg_end < effective_end && bytes.unsafe_fetch(seg_end) != slash
+          seg_end += 1
+        end
+        seg_len = seg_end - pos
+        next_pos = seg_end < effective_end ? seg_end + 1 : effective_end
+        seg_slice = bytes[pos, seg_len]
+
+        node.literal_children.each do |lit, child|
+          if lit.to_slice == seg_slice
+            return true if match_node(child, path, bytes, next_pos, effective_end, match)
+          end
+        end
+
+        if param = node.param_child
+          if match_node(param, path, bytes, next_pos, effective_end, match)
+            match.value.add_param(param.param_name, path.byte_slice(pos, seg_len))
+            return true
+          end
+        end
+
+        if glob = node.glob_child
+          if r = glob.route
+            if pos < bytes.size
+              match.value.route = r
+              match.value.add_param(glob.param_name, path.byte_slice(pos))
+              return true
+            end
+          end
+        end
+
+        false
+      end
+
+      private def matches_node?(node : Node, bytes : Bytes, pos : Int32, effective_end : Int32) : Bool
+        return !node.route.nil? if pos >= effective_end
+
+        seg_end = pos
+        slash = '/'.ord.to_u8
+        while seg_end < effective_end && bytes.unsafe_fetch(seg_end) != slash
+          seg_end += 1
+        end
+        seg_len = seg_end - pos
+        next_pos = seg_end < effective_end ? seg_end + 1 : effective_end
+        seg_slice = bytes[pos, seg_len]
+
+        node.literal_children.each do |lit, child|
+          if lit.to_slice == seg_slice
+            return true if matches_node?(child, bytes, next_pos, effective_end)
+          end
+        end
+
+        if param = node.param_child
+          return true if matches_node?(param, bytes, next_pos, effective_end)
+        end
+
+        if glob = node.glob_child
+          return true if glob.route && pos < bytes.size
+        end
+
+        false
+      end
+    end
+
     INSTANCE = new
 
-    getter routes
+    def self.classify_method(method : String) : HTTPMethod
+      case method
+      when "GET"     then HTTPMethod::GET
+      when "HEAD"    then HTTPMethod::HEAD
+      when "POST"    then HTTPMethod::POST
+      when "PUT"     then HTTPMethod::PUT
+      when "PATCH"   then HTTPMethod::PATCH
+      when "DELETE"  then HTTPMethod::DELETE
+      when "OPTIONS" then HTTPMethod::OPTIONS
+      when "QUERY"   then HTTPMethod::QUERY
+      else                HTTPMethod::OTHER
+      end
+    end
+
+    def routes : Radix::Tree(Route)
+      @routes_getter_used = true
+      @routes
+    end
 
     getter cached_routes
 
@@ -134,26 +402,48 @@ module Kemal
       @cache_mutex.synchronize { @cached_routes = cache }
     end
 
-    # Rebuilds the verb index `allowed_methods` probes with, so a tree handed
-    # over wholesale advertises the routes it already carries instead of none.
+    # Rebuilds the verb index and fast route tables, so a tree handed over
+    # wholesale advertises and serves the routes it already carries.
     def routes=(routes : Radix::Tree(Route))
-      @registered_methods = collect_methods(routes.root)
+      reset_fast_tables
       @routes = routes
+      rebuild_fast_tables(routes.root)
     end
 
     def initialize
       @routes = Radix::Tree(Route).new
       @registered_methods = Set(String).new
+      @registered_methods_mask = 0_u8
+      @static_routes = StaticArray(Hash(String, Route), KNOWN_METHOD_COUNT).new { Hash(String, Route).new }
+      @static_slash_routes = StaticArray(Hash(String, Route), KNOWN_METHOD_COUNT).new { Hash(String, Route).new }
+      @dynamic_tries = StaticArray(DynamicTrie?, KNOWN_METHOD_COUNT).new(nil)
+      @dynamic_fallbacks = StaticArray(Radix::Tree(Route)?, KNOWN_METHOD_COUNT).new(nil)
+      @custom_static_routes = Hash(String, Hash(String, Route)).new
+      @custom_dynamic_trees = Hash(String, Radix::Tree(Route)).new
+      @routes_getter_used = false
       @cached_routes = LRUCache(String, Radix::Result(Route)).new(Kemal.config.max_route_cache_size)
       @cache_mutex = Mutex.new
     end
 
-    private def collect_methods(node : Radix::Node(Route), methods = Set(String).new) : Set(String)
-      if payload = node.payload?
-        methods << payload.method
+    private def reset_fast_tables : Nil
+      @registered_methods.clear
+      @registered_methods_mask = 0_u8
+      KNOWN_METHOD_COUNT.times do |i|
+        @static_routes.unsafe_fetch(i).clear
+        @static_slash_routes.unsafe_fetch(i).clear
+        @dynamic_tries[i] = nil
+        @dynamic_fallbacks[i] = nil
       end
-      node.children.each { |child| collect_methods(child, methods) }
-      methods
+      @custom_static_routes.clear
+      @custom_dynamic_trees.clear
+      @routes_getter_used = false
+    end
+
+    private def rebuild_fast_tables(node : Radix::Node(Route)) : Nil
+      if payload = node.payload?
+        index_route(payload.method, payload.path, payload)
+      end
+      node.children.each { |child| rebuild_fast_tables(child) }
     end
 
     def call(context : HTTP::Server::Context)
@@ -171,6 +461,42 @@ module Kemal
       if method == "HEAD"
         @cache_mutex.synchronize { @cached_routes.delete(radix_path(method, path)) }
       end
+    end
+
+    # Lock-free hot-path route lookup returning a stack-allocated `RouteMatch`.
+    # Falls back to `@routes` only when a caller has touched the raw `routes` getter.
+    def lookup_match(verb : String, path : String) : RouteMatch
+      return RouteMatch.new unless Utils.path_starts_with_slash?(path)
+
+      method = RouteHandler.classify_method(verb)
+      if method != HTTPMethod::OTHER
+        match = lookup_known_method(method, path)
+        return match if match.found?
+
+        if method == HTTPMethod::HEAD
+          match = lookup_known_method(HTTPMethod::GET, path)
+          return match if match.found?
+        end
+      else
+        return RouteMatch.new unless Utils.valid_method?(verb)
+
+        if static_map = @custom_static_routes[verb]?
+          if route = static_map[path]?
+            return RouteMatch.new(route)
+          end
+        end
+        if tree = @custom_dynamic_trees[verb]?
+          res = tree.find(path)
+          return RouteMatch.from_radix(res) if res.found?
+        end
+      end
+
+      if @routes_getter_used
+        res = @routes.find(radix_path(verb, path))
+        return RouteMatch.from_radix(res) if res.found?
+      end
+
+      RouteMatch.new
     end
 
     # Looks up the route from the Radix::Tree for the first time and caches to improve performance.
@@ -207,44 +533,13 @@ module Kemal
       route
     end
 
-    # Returns every HTTP method registered for *path*, in `Allow` header order,
-    # or an empty array when nothing is routed there.
-    #
-    # The radix tree is keyed by `/METHOD/path`, so there is no way to ask it
-    # which methods a path carries - each routable verb has to be looked up in
-    # turn. `HEAD` is reported wherever `GET` is, matching the `HEAD` -> `GET`
-    # fallback in `lookup_route`.
-    #
-    # Deliberately bypasses the route cache: this only runs for a request that
-    # already failed to match, and priming the LRU with one entry per verb would
-    # let mismatched requests evict the routes actually being served.
-    #
-    # Only verbs the application actually registered are probed, so an app
-    # serving `GET` and `POST` pays two tree lookups here rather than one per
-    # routable verb - this is the path scanner traffic takes. The index is
-    # maintained by `add_route` and rebuilt from the tree by `routes=`, which
-    # are the two supported ways routes get in. A route pushed straight into the
-    # tree through the `routes` getter bypasses both; that path degrades to the
-    # pre-405 answer of `404` rather than reporting a wrong `Allow`.
-    #
-    # A `ws` route is reported as `GET`: the opening handshake is a `GET`
-    # (RFC 6455 §4.1), so a path carrying one does support the method. It gets
-    # no `HEAD` - the upgrade is the only thing served there, and
-    # `Kemal::WebSocketHandler` answers nothing else. The probe sits outside the
-    # `@registered_methods` shortcut above because that index only tracks HTTP
-    # routes, so a WebSocket-only app would otherwise report nothing at all. It
-    # is skipped once an HTTP route has already put `GET` in the list.
-    #
-    # It adds one lookup in a separate, WebSocket-only tree to every miss:
-    # measured at ~40ns on top of the ~490ns a two-verb probe already costs
-    # (Crystal 1.21, --release, Apple M-series), and unchanged whether or not
-    # the app registers any `ws` routes.
     def allowed_methods(path : String) : Array(String)
       methods = [] of String
 
-      unless @registered_methods.empty?
+      if @registered_methods_mask != 0_u8 && Utils.path_starts_with_slash?(path)
         {% for method in HTTP_METHODS %}
-          if @registered_methods.includes?({{ method.upcase }}) && @routes.find(radix_path({{ method.upcase }}, path)).found?
+          m = RouteHandler.classify_method({{ method.upcase }})
+          if ((@registered_methods_mask & (1_u8 << m.value)) != 0_u8) && has_known_route?(m, path)
             methods << {{ method.upcase }}
             {% if method == "get" %}
               methods << "HEAD"
@@ -254,8 +549,8 @@ module Kemal
 
         # There is no `head` route DSL verb, but `add_route` accepts one, so a
         # `HEAD` route standing on its own still has to be advertised.
-        if !methods.includes?("HEAD") && @registered_methods.includes?("HEAD") &&
-           @routes.find(radix_path("HEAD", path)).found?
+        if !methods.includes?("HEAD") && ((@registered_methods_mask & (1_u8 << HTTPMethod::HEAD.value)) != 0_u8) &&
+           has_known_route?(HTTPMethod::HEAD, path)
           methods << "HEAD"
         end
       end
@@ -271,9 +566,25 @@ module Kemal
     # Any route at *path*, whatever its method. `Kemal::FilterHandler` runs its
     # router filters for a request no route serves.
     def route_on_path(path : String) : Route?
+      return nil unless Utils.path_starts_with_slash?(path)
+
+      KNOWN_METHOD_COUNT.times do |i|
+        next if (@registered_methods_mask & (1_u8 << i)) == 0_u8
+        match = lookup_known_method(HTTPMethod.new(i.to_u8), path)
+        return match.payload if match.found?
+      end
+
       @registered_methods.each do |method|
-        lookup = @routes.find(radix_path(method, path))
-        return lookup.payload if lookup.found?
+        next if RouteHandler.classify_method(method) != HTTPMethod::OTHER
+        if static_map = @custom_static_routes[method]?
+          if route = static_map[path]?
+            return route
+          end
+        end
+        if tree = @custom_dynamic_trees[method]?
+          lookup = tree.find(path)
+          return lookup.payload if lookup.found?
+        end
       end
       nil
     end
@@ -286,48 +597,29 @@ module Kemal
       # spares it the per-verb probe.
       return if context.response.closed?
 
-      # The route key below is the method concatenated with the path, so a method
-      # that is not an RFC 9110 token - one carrying a `/` - decides for itself
-      # where the one ends and the other begins: `GET/admin` + `/secret` builds the
-      # same key as `GET` + `/admin/secret` and resolves to that route, while the
-      # guards in front of it - `use "/prefix"`, `only`/`exclude`,
-      # `before_*`/`after_*` - all match on `request.path` and see only `/secret`
-      # (#820). A request-target that does not start with `/` moves the boundary
-      # the other way: `GE` + `T/admin/secret` builds the key of `GET` +
-      # `/admin/secret`. `lookup_route` resolves neither; they are refused here,
-      # so nothing routes on a method and a path that cannot both be believed.
-      # An absolute-form, authority-form (`CONNECT`) or `OPTIONS *` target is well
-      # formed, routed nowhere and answered below like any other path without a route.
-      #
-      # The connection does not get to carry another request either: a request line
-      # Kemal reads one way and an intermediary in front of it reads another is the
-      # parsing disagreement request smuggling is built on (RFC 9112 §11.2), and
-      # `close` is the signal for ending it (§9.6). The header survives a custom
-      # `error 400`, which `Kemal::ExceptionHandler` dispatches without touching
-      # response headers.
       request = context.request
-      if !Utils.valid_method?(request.method) || Utils.malformed_request_target?(request.method, request.path)
+      method = request.method
+      path = request.path
+      classified = RouteHandler.classify_method(method)
+      if (classified == HTTPMethod::OTHER && !Utils.valid_method?(method)) ||
+         (!Utils.path_starts_with_slash?(path) && Utils.malformed_request_target?(method, path))
         context.response.headers["Connection"] = "close"
         raise Kemal::Exceptions::BadRequest.new
       end
 
-      unless context.route_found?
+      match = context.route_match
+      unless match.found?
         # RFC 9110 §15.5.6: an existing resource that does not support the
         # request method is a 405, not a 404.
-        allowed = allowed_methods(context.request.path)
-        # A method that is itself allowed cannot be the reason this missed, so
-        # answering "405, Allow: GET" to a `GET` would be nonsense. This happens
-        # on a `ws` path reached without an `Upgrade` header: the handshake verb
-        # is allowed there, this particular request just is not a handshake.
-        # Falls through to the 404 that predates 405 handling.
-        unless allowed.empty? || allowed.includes?(context.request.method)
+        allowed = allowed_methods(path)
+        unless allowed.empty? || allowed.includes?(method)
           raise Kemal::Exceptions::MethodNotAllowed.new(context, allowed)
         end
         raise Kemal::Exceptions::RouteNotFound.new(context)
       end
 
-      validate_query_request!(context.request)
-      content = context.route.handler.call(context)
+      validate_query_request!(request) if classified == HTTPMethod::QUERY
+      content = match.payload.handler.call(context)
 
       if !Kemal.config.error_handlers.empty? && Kemal.config.error_handlers.has_key?(context.response.status_code)
         raise Kemal::Exceptions::CustomException.new(context)
@@ -365,8 +657,77 @@ module Kemal
 
     private def add_to_radix_tree(method, path, route)
       node = radix_path method, path
-      @registered_methods << method
       @routes.add node, route
+      index_route(method, path, route)
+    end
+
+    private def index_route(method : String, path : String, route : Route) : Nil
+      @registered_methods << method
+      m = RouteHandler.classify_method(method)
+      if m != HTTPMethod::OTHER
+        idx = m.value.to_i32
+        @registered_methods_mask |= (1_u8 << m.value)
+        if path.includes?(':') || path.includes?('*')
+          if DynamicTrie.standard_dynamic_path?(path)
+            trie = (@dynamic_tries[idx] ||= DynamicTrie.new)
+            unless trie.add(path, route)
+              tree = (@dynamic_fallbacks[idx] ||= Radix::Tree(Route).new)
+              tree.add(path, route)
+            end
+          else
+            tree = (@dynamic_fallbacks[idx] ||= Radix::Tree(Route).new)
+            tree.add(path, route)
+          end
+        else
+          @static_routes.unsafe_fetch(idx)[path] = route
+          if path != "/"
+            alt = path.ends_with?('/') ? path.rchop('/') : "#{path}/"
+            @static_slash_routes.unsafe_fetch(idx)[alt] = route
+          end
+        end
+      else
+        if path.includes?(':') || path.includes?('*')
+          tree = (@custom_dynamic_trees[method] ||= Radix::Tree(Route).new)
+          tree.add(path, route)
+        else
+          (@custom_static_routes[method] ||= Hash(String, Route).new)[path] = route
+        end
+      end
+    end
+
+    private def lookup_known_method(method : HTTPMethod, path : String) : RouteMatch
+      idx = method.value.to_i32
+      return RouteMatch.new if (@registered_methods_mask & (1_u8 << method.value)) == 0_u8
+
+      if route = @static_routes.unsafe_fetch(idx)[path]?
+        return RouteMatch.new(route)
+      end
+
+      if route = @static_slash_routes.unsafe_fetch(idx)[path]?
+        return RouteMatch.new(route)
+      end
+
+      if trie = @dynamic_tries[idx]
+        match = trie.find(path)
+        return match if match.found?
+      end
+
+      if tree = @dynamic_fallbacks[idx]
+        res = tree.find(path)
+        return RouteMatch.from_radix(res) if res.found?
+      end
+
+      RouteMatch.new
+    end
+
+    private def has_known_route?(method : HTTPMethod, path : String) : Bool
+      idx = method.value.to_i32
+      return false if (@registered_methods_mask & (1_u8 << method.value)) == 0_u8
+      return true if @static_routes.unsafe_fetch(idx).has_key?(path)
+      return true if @static_slash_routes.unsafe_fetch(idx).has_key?(path)
+      return true if @dynamic_tries[idx].try(&.matches?(path))
+      return true if @dynamic_fallbacks[idx].try(&.find(path).found?)
+      false
     end
   end
 end

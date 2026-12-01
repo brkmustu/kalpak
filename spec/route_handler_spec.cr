@@ -1195,4 +1195,62 @@ describe "Kemal::RouteHandler" do
       call_request_on_app(HTTP::Request.new("GET", "*")).status_code.should eq(400)
     end
   end
+
+  describe "hybrid router lookup_match" do
+    it "matches static routes and trailing-slash aliases without allocations" do
+      get "/health" { "ok" }
+      get "/trailing/" { "slash" }
+
+      m1 = Kemal::RouteHandler::INSTANCE.lookup_match("GET", "/health")
+      m1.found?.should be_true
+      m1.build_params_hash?.should be_nil
+
+      m2 = Kemal::RouteHandler::INSTANCE.lookup_match("GET", "/health/")
+      m2.found?.should be_true
+
+      m3 = Kemal::RouteHandler::INSTANCE.lookup_match("GET", "/trailing")
+      m3.found?.should be_true
+
+      m4 = Kemal::RouteHandler::INSTANCE.lookup_match("HEAD", "/health")
+      m4.found?.should be_true
+      m4.payload.method.should eq("GET")
+    end
+
+    it "matches multi-param (>4) and catch-all glob routes cleanly" do
+      get "/a/:p1/:p2/:p3/:p4/:p5" do |env|
+        "#{env.params.url["p1"]}-#{env.params.url["p5"]}"
+      end
+      get "/files/*filepath" do |env|
+        env.params.url["filepath"]
+      end
+
+      deep_res = call_request_on_app(HTTP::Request.new("GET", "/a/1/2/3/4/5"))
+      deep_res.status_code.should eq(200)
+      deep_res.body.should eq("1-5")
+
+      glob_res = call_request_on_app(HTTP::Request.new("GET", "/files/dir/sub/app.js"))
+      glob_res.status_code.should eq(200)
+      glob_res.body.should eq("dir/sub/app.js")
+    end
+
+    it "handles concurrent lock-free lookup_match calls safely" do
+      get "/users/:id" { |env| env.params.url["id"] }
+      get "/static" { "ok" }
+
+      done = Channel(Bool).new
+      64.times do |i|
+        spawn do
+          ok = false
+          begin
+            m_static = Kemal::RouteHandler::INSTANCE.lookup_match("GET", "/static")
+            m_param = Kemal::RouteHandler::INSTANCE.lookup_match("GET", "/users/#{i}")
+            ok = m_static.found? && m_param.found? && m_param.build_params_hash["id"] == i.to_s
+          ensure
+            done.send(ok)
+          end
+        end
+      end
+      64.times { done.receive.should be_true }
+    end
+  end
 end

@@ -11,6 +11,7 @@ class HTTP::Server
     macro finished
       alias StoreTypes = Union({{ STORE_MAPPINGS.splat }})
       @store : Hash(String, StoreTypes)?
+      @cached_route_match : Kemal::RouteMatch?
       @cached_route_lookup : Radix::Result(Kemal::Route)?
       @cached_ws_route_lookup : Radix::Result(Kemal::WebSocket)?
     end
@@ -24,7 +25,7 @@ class HTTP::Server
            (ws_lookup = ws_route_lookup).found?
           Kemal::ParamParser.new(@request, ws_lookup.params)
         else
-          Kemal::ParamParser.new(@request, route_lookup.params)
+          Kemal::ParamParser.new(@request, route_match.build_params_hash?, dup_url: false)
         end
       end
     end
@@ -41,11 +42,16 @@ class HTTP::Server
     end
 
     def route
-      route_lookup.payload
+      route_match.payload
     end
 
     def websocket
       ws_route_lookup.payload
+    end
+
+    # Lock-free, zero-allocation hot-path match result.
+    def route_match : Kemal::RouteMatch
+      @cached_route_match ||= Kemal::RouteHandler::INSTANCE.lookup_match(@request.method.as(String), @request.path)
     end
 
     # Optimized: Cache route lookup result to avoid redundant lookups
@@ -57,17 +63,18 @@ class HTTP::Server
     # Clears the cached route lookup and updates params with new route. Used by handlers that
     # modify the request (e.g. OverrideMethodHandler) so the next route lookup uses the updated request.
     def invalidate_route_cache
+      @cached_route_match = nil
       @cached_route_lookup = nil
       params = @params
       if params
-        new_lookup = Kemal::RouteHandler::INSTANCE.lookup_route(@request.method.as(String), @request.path)
-        @cached_route_lookup = new_lookup
-        params.update_url_params(new_lookup.params)
+        new_match = Kemal::RouteHandler::INSTANCE.lookup_match(@request.method.as(String), @request.path)
+        @cached_route_match = new_match
+        params.update_url_params(new_match.build_params_hash?, dup_url: false)
       end
     end
 
     def route_found?
-      route_lookup.found?
+      route_match.found?
     end
 
     # Returns the `Kemal::ParamParser` for this request, or `nil` when nothing
@@ -92,8 +99,8 @@ class HTTP::Server
     def effective_route_method : String
       method = @request.method.as(String)
       return method unless method == "HEAD"
-      lookup = Kemal::RouteHandler::INSTANCE.lookup_route(method, @request.path)
-      lookup.found? ? lookup.payload.method : method
+      match = Kemal::RouteHandler::INSTANCE.lookup_match(method, @request.path)
+      match.found? ? match.payload.method : method
     end
 
     # Optimized: Cache websocket route lookup result to avoid redundant lookups

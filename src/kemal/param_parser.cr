@@ -76,9 +76,9 @@ module Kemal
       @all_files ||= {} of String => Array(FileUpload)
     end
 
-    def initialize(@request : HTTP::Request, url : Hash(String, String)? = nil)
+    def initialize(@request : HTTP::Request, url : Hash(String, String)? = nil, dup_url : Bool = true)
       # Own a copy so in-place URI decode cannot mutate a shared/cached Radix params hash.
-      @url = (url && !url.empty?) ? url.dup : nil
+      @url = (url && !url.empty?) ? (dup_url ? url.dup : url) : nil
       @query = nil
       @body = nil
       @json = nil
@@ -143,8 +143,8 @@ module Kemal
     end
 
     # Updates url params (e.g. after request method override). Used by Context#invalidate_route_cache.
-    def update_url_params(new_url : Hash(String, String))
-      @url = new_url.empty? ? nil : new_url.dup
+    def update_url_params(new_url : Hash(String, String)?, dup_url : Bool = true)
+      @url = (new_url && !new_url.empty?) ? (dup_url ? new_url.dup : new_url) : nil
       @url_parsed = false
     end
 
