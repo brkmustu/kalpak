@@ -8,42 +8,51 @@ module Kemal
 
     INSTANCE = new
 
-    # An HTTP `Date` value only changes once a second, while formatting one
-    # costs ~215ns and 240B of garbage per request. Held as a single immutable
-    # object behind an `Atomic` because the server may run in a parallel
-    # execution context: the atomic swap publishes the fully constructed
-    # object to other threads instead of tearing a timestamp/string pair
-    # updated separately.
-    private class CachedDate
-      getter unix : Int64
-      getter value : String
+    private IN_FLIGHT_SHARDS = 64
 
-      def initialize(@unix : Int64, @value : String)
+    # Heap-allocated 64-byte cache-line padded atomic counter so parallel workers
+    # do not contend on a single shared cache line on every request.
+    private class PaddedCounter
+      @count = Atomic(Int32).new(0)
+      @pad = StaticArray(UInt8, 60).new(0_u8)
+
+      def add(delta : Int32) : Int32
+        @count.add(delta)
+      end
+
+      def sub(delta : Int32) : Int32
+        @count.sub(delta)
+      end
+
+      def get : Int32
+        @count.get
       end
     end
 
-    @cached_date = Atomic(CachedDate).new(CachedDate.new(Int64::MIN, ""))
+    @cached_date = Atomic(String).new("")
+    @date_ticker_started = Atomic(UInt8).new(0_u8)
 
     # Requests that have entered the chain and not yet left it. `Kemal.run` waits for
     # this to reach zero after the listeners close, so that a shutdown does not cut off
-    # the responses that were being written when the signal arrived. Atomic for the
-    # same reason as the date cache: the counter is touched from every connection fiber.
-    @in_flight = Atomic(Int32).new(0)
+    # the responses that were being written when the signal arrived. Sharded across
+    # padded slots to eliminate cache-line bouncing under parallel execution contexts.
+    @in_flight_shards = StaticArray(PaddedCounter, IN_FLIGHT_SHARDS).new { PaddedCounter.new }
 
     # The number of requests currently being served. A WebSocket or SSE connection
     # counts for as long as it stays open.
     def in_flight : Int32
-      @in_flight.get
+      @in_flight_shards.sum(&.get)
     end
 
     def call(context : HTTP::Server::Context)
-      @in_flight.add(1)
+      shard = ((Fiber.current.object_id >> 4) & (IN_FLIGHT_SHARDS - 1)).to_i32
+      @in_flight_shards.unsafe_fetch(shard).add(1)
       context.response.headers.add "X-Powered-By", "Kemal" if Kemal.config.powered_by_header?
       context.response.content_type = "text/html" unless context.response.headers.has_key?("Content-Type")
       context.response.headers.add "Date", date_header
       call_next context
     ensure
-      @in_flight.sub(1)
+      @in_flight_shards.unsafe_fetch(shard).sub(1) if shard
       # Uploads are spooled to disk by `Kemal::ParamParser` the moment anything
       # touches `params` - including `params.body` on a multipart request, which
       # writes every file part out just to read one form field. That can happen
@@ -70,14 +79,27 @@ module Kemal
     end
 
     private def date_header : String
-      now = Time.utc
-      epoch = now.to_unix
       cached = @cached_date.get
-      return cached.value if cached.unix == epoch
+      return cached unless cached.empty?
 
-      formatted = HTTP.format_time(now)
-      @cached_date.set(CachedDate.new(epoch, formatted))
-      formatted
+      start_date_ticker!
+      @cached_date.get
+    end
+
+    private def start_date_ticker! : Nil
+      if @date_ticker_started.compare_and_set(0_u8, 1_u8)[1]
+        @cached_date.set(HTTP.format_time(Time.utc))
+        spawn(name: "kemal-date-ticker") do
+          loop do
+            sleep 500.milliseconds
+            @cached_date.set(HTTP.format_time(Time.utc))
+          end
+        end
+      else
+        while @cached_date.get.empty?
+          Fiber.yield
+        end
+      end
     end
   end
 end

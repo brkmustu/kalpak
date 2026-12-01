@@ -213,7 +213,7 @@ module Kemal
     # anywhere else hid a router's filters - a guard that silently did not run.
     #
     # :nodoc:
-    def register_routes(base_prefix : String = "", parent_filters = [] of {String, String, Kemal::FilterHandler::FilterBlock})
+    def register_routes(base_prefix : String = "", parent_filters = [] of {String, Kemal::FilterHandler::FilterKey, Kemal::FilterHandler::FilterBlock})
       full_prefix = join_paths(base_prefix, @prefix)
       filters = parent_filters + @filters.map do |filter|
         {filter.method, Kemal::FilterHandler.filter_key(filter.method, filter.type), filter_block(full_prefix, filter)}
@@ -256,7 +256,7 @@ module Kemal
 
     # The filters among *filters* - `{method, key, block}`, outer routers first,
     # each in definition order - that a *method* route runs.
-    private def scoped_filters(filters : Array({String, String, Kemal::FilterHandler::FilterBlock}), method : String) : Kemal::FilterHandler::ScopedFilters?
+    private def scoped_filters(filters : Array({String, Kemal::FilterHandler::FilterKey, Kemal::FilterHandler::FilterBlock}), method : String) : Kemal::FilterHandler::ScopedFilters?
       scoped = nil
       filters.each do |filter_method, key, block|
         next unless filter_method.in?("ALL", method)

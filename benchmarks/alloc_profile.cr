@@ -239,6 +239,29 @@ results << measure_scenario("kemal_api_405", warmup, iterations) do |sink|
   response.close
 end
 
+# 9. Kemal API with global before_all and after_all filters
+reset_kemal!
+Kemal.config.env = "production"
+Kemal.config.logging = false
+Kemal.config.serve_static = false
+before_all do |env|
+  env.response.headers["X-Filter"] = "1"
+end
+after_all do |_env|
+end
+get "/" do |env|
+  env.response.content_type = "text/plain"
+  "Hello, World!"
+end
+chain = build_chain
+results << measure_scenario("kemal_api_with_filters", warmup, iterations) do |sink|
+  request = HTTP::Request.new("GET", "/")
+  response = HTTP::Server::Response.new(sink)
+  context = HTTP::Server::Context.new(request, response)
+  chain.call(context)
+  response.close
+end
+
 if json_mode
   puts({
     crystal_version: Crystal::VERSION,

@@ -11,13 +11,18 @@ module Kemal
     private WILDCARD_PATHS = {"*", "/*"}
 
     # :nodoc:
+    # Value-type key `{type, verb}` avoids allocating temporary `"#{type}/#{verb}"`
+    # strings on every request's before/after filter lookups.
+    alias FilterKey = {Symbol, String?}
+
+    # :nodoc:
     # The filters a `Kemal::Router` attached to one of its routes, keyed by
     # `filter_key` like the global ones. They travel with the `Route` or
     # `Kemal::WebSocket` they guard instead of entering the radix tree below:
     # that tree ran the single best match for the request path, so a router's
     # key was hidden by any more specific key - a top-level filter or another
     # router's - and the guard silently did not run.
-    alias ScopedFilters = Hash(String, Array(FilterBlock))
+    alias ScopedFilters = Hash(FilterKey, Array(FilterBlock))
 
     @tree : Radix::Tree(Array(FilterBlock))
 
@@ -25,10 +30,10 @@ module Kemal
     # Key format: "/#{type}/#{verb}/#{path}" (e.g., "/before/ALL//api")
     @exact_filters : Hash(String, Array(FilterBlock))
 
-    # Global filters (`before_all` / `after_all`), keyed by "#{type}/#{verb}"
-    @global_filters : Hash(String, Array(FilterBlock))
+    # Global filters (`before_all` / `after_all`), keyed by `{type, verb}`
+    @global_filters : Hash(FilterKey, Array(FilterBlock))
 
-    # Path filters, keyed by "#{type}/#{verb}" like the global ones: one
+    # Path filters, keyed by `{type, verb}` like the global ones: one
     # single-key radix tree per filter path, in the order the paths were first
     # registered. They used to share @tree, which runs only the best match for
     # a request path, so a broader guard such as `before_all "/api/*"` was
@@ -41,7 +46,7 @@ module Kemal
     # radix still matches. A request path that does not start with it cannot
     # match, and is turned away without `Radix::Tree#find`, which allocates a
     # result and a params hash on every call.
-    @path_filters : Hash(String, Array({String, Radix::Tree(Array(FilterBlock))}))
+    @path_filters : Hash(FilterKey, Array({String, Radix::Tree(Array(FilterBlock))}))
 
     # Path filters no longer enter this tree - it would refuse some
     # combinations of them (`Radix::Tree::SharedKeyError`) that the per-path
@@ -53,23 +58,27 @@ module Kemal
     def tree=(tree : Radix::Tree(Array(FilterBlock)))
       @tree = tree
       @exact_filters = Hash(String, Array(FilterBlock)).new
-      @global_filters = Hash(String, Array(FilterBlock)).new
-      @path_filters = Hash(String, Array({String, Radix::Tree(Array(FilterBlock))})).new
+      @global_filters = Hash(FilterKey, Array(FilterBlock)).new
+      @path_filters = Hash(FilterKey, Array({String, Radix::Tree(Array(FilterBlock))})).new
       @router_filters = false
+      @has_filters = false
     end
 
     # This middleware is lazily instantiated and added to the handlers as soon as a call to `after_X` or `before_X` is made.
     def initialize
       @tree = Radix::Tree(Array(FilterBlock)).new
       @exact_filters = Hash(String, Array(FilterBlock)).new
-      @global_filters = Hash(String, Array(FilterBlock)).new
-      @path_filters = Hash(String, Array({String, Radix::Tree(Array(FilterBlock))})).new
+      @global_filters = Hash(FilterKey, Array(FilterBlock)).new
+      @path_filters = Hash(FilterKey, Array({String, Radix::Tree(Array(FilterBlock))})).new
       @router_filters = false
+      @has_filters = false
       Kemal.config.add_filter_handler(self)
     end
 
     # The call order of the filters is `before_all -> before_x -> X -> after_x -> after_all`.
     def call(context : HTTP::Server::Context)
+      return call_next(context) unless @has_filters
+
       # The handshake test is `Kemal::WebSocketHandler`'s own, so the two cannot
       # disagree on whether this request is the one that gets upgraded.
       handshake = Kemal::WebSocketHandler.handshake?(context)
@@ -141,6 +150,7 @@ module Kemal
     # :nodoc:
     def _add_route_filter(verb : String, path, type, filter : FilterBlock)
       register
+      @has_filters = true
 
       if WILDCARD_PATHS.includes?(path)
         key = FilterHandler.filter_key(verb, type)
@@ -193,6 +203,7 @@ module Kemal
     # Called by `Kemal::Router` once it attaches filters to its routes.
     def register_router_filters : Nil
       @router_filters = true
+      @has_filters = true
       register
     end
 
@@ -278,8 +289,8 @@ module Kemal
     end
 
     # :nodoc:
-    def self.filter_key(verb : String?, type : Symbol) : String
-      "#{type}/#{verb}"
+    def self.filter_key(verb : String?, type : Symbol) : FilterKey
+      {type, verb}
     end
 
     # :nodoc:
