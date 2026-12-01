@@ -21,9 +21,11 @@ module Kemal
       @ssl : OpenSSL::SSL::Context::Server?
     {% end %}
 
+    MAX_WORKERS = 1024
+
     property app_name, host_binding, ssl, port, env, public_folder, logging, running
     property always_rescue, server : HTTP::Server?, extra_options, shutdown_message
-    property workers : Int32
+    getter workers : Int32
     getter worker_mode : Symbol
     property? reuse_port : Bool
     # How long `Kemal.run` waits, once the server has been stopped, for the requests
@@ -120,10 +122,18 @@ module Kemal
       @reuse_port = false
     end
 
+    def workers=(value : Int32) : Int32
+      unless (1..MAX_WORKERS).includes?(value)
+        raise ArgumentError.new("Invalid workers #{value.inspect}: expected integer between 1 and #{MAX_WORKERS}")
+      end
+
+      @workers = value
+    end
+
     def workers=(value : Symbol) : Int32
       raise ArgumentError.new("Invalid workers value #{value.inspect}: expected :auto") unless value == :auto
 
-      @workers = System.cpu_count.to_i32
+      @workers = System.cpu_count.to_i32.clamp(1, MAX_WORKERS)
     end
 
     def worker_mode=(mode : Symbol) : Symbol
@@ -135,7 +145,7 @@ module Kemal
     end
 
     def resolved_workers : Int32
-      @workers > 0 ? @workers : System.cpu_count.to_i32
+      @workers.clamp(1, MAX_WORKERS)
     end
 
     @[Deprecated("Use standard library Log")]

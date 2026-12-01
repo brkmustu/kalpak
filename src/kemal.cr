@@ -9,12 +9,23 @@ require "./kemal/helpers/*"
 module Kemal
   Log = ::Log.for(self)
 
+  {% if flag?(:linux) %}
+    # :nodoc:
+    lib LinuxPrctl
+      PR_SET_PDEATHSIG = 1
+      fun prctl(option : LibC::Int, arg2 : LibC::ULong, arg3 : LibC::ULong, arg4 : LibC::ULong, arg5 : LibC::ULong) : LibC::Int
+    end
+  {% end %}
+
   # How often the shutdown drain re-checks the in-flight request count.
-  private DRAIN_POLL_INTERVAL = 10.milliseconds
-  private CLUSTER_WORKER_ENV  = "KEMAL_CLUSTER_WORKER"
+  private DRAIN_POLL_INTERVAL    = 10.milliseconds
+  private CLUSTER_WORKER_ENV     = "KEMAL_CLUSTER_WORKER"
+  private CLUSTER_MASTER_PID_ENV = "KEMAL_CLUSTER_MASTER_PID"
 
   def self.cluster_worker? : Bool
-    ENV.has_key?(CLUSTER_WORKER_ENV)
+    worker_id = ENV[CLUSTER_WORKER_ENV]?.try(&.to_i?)
+    master_pid = ENV[CLUSTER_MASTER_PID_ENV]?.try(&.to_i64?)
+    !worker_id.nil? && worker_id >= 1 && !master_pid.nil? && master_pid >= 1
   end
 
   # Overload of `self.run` with the default startup logging.
@@ -60,6 +71,11 @@ module Kemal
     return if !config.running
 
     if config.env != "test"
+      if cluster_worker?
+        {% unless flag?(:windows) %}
+          return unless setup_cluster_worker_parent_guard(config)
+        {% end %}
+      end
       worker_count = config.resolved_workers
       if config.worker_mode == :processes && worker_count > 1 && !cluster_worker?
         {% if flag?(:windows) %}
@@ -154,6 +170,31 @@ module Kemal
     end
   end
 
+  {% unless flag?(:windows) %}
+    private def self.setup_cluster_worker_parent_guard(config) : Bool
+      expected_ppid = ENV[CLUSTER_MASTER_PID_ENV]?.try(&.to_i64?)
+      return true unless expected_ppid
+
+      {% if flag?(:linux) %}
+        LinuxPrctl.prctl(
+          LinuxPrctl::PR_SET_PDEATHSIG,
+          LibC::ULong.new(Signal::TERM.value),
+          LibC::ULong.new(0),
+          LibC::ULong.new(0),
+          LibC::ULong.new(0),
+        )
+      {% end %}
+
+      if Process.ppid.to_i64 != expected_ppid
+        Log.warn { "#{config.app_name} cluster worker exiting because master PID #{expected_ppid} is no longer running." }
+        config.running = false
+        return false
+      end
+
+      true
+    end
+  {% end %}
+
   private def self.run_cluster_master(config, raw_args : Array(String), worker_count : Int32, trap_signal : Bool) : Nil
     executable = Process.executable_path || abort "Cannot spawn cluster workers: Process.executable_path is unavailable."
     if config.port == 0
@@ -161,17 +202,21 @@ module Kemal
     end
 
     children = Array(Process).new(worker_count)
+    children_mutex = Mutex.new
     terminating = Atomic(UInt8).new(0_u8)
+    master_pid = Process.pid.to_s
 
     if trap_signal
       Process.on_terminate do
+        snapshot = children_mutex.synchronize { children.dup }
         if terminating.compare_and_set(0_u8, 1_u8)[1]
-          Log.info { "#{config.app_name} cluster master stopping #{children.size} worker(s)..." } if config.shutdown_message
-          children.each do |child|
+          Log.info { "#{config.app_name} cluster master stopping #{snapshot.size} worker(s)..." } if config.shutdown_message
+          config.running = false
+          snapshot.each do |child|
             child.signal(Signal::TERM) rescue nil
           end
         else
-          children.each do |child|
+          snapshot.each do |child|
             child.signal(Signal::KILL) rescue nil
           end
           exit
@@ -182,17 +227,56 @@ module Kemal
     Log.info { "[#{config.env}] #{config.app_name} cluster master spawning #{worker_count} SO_REUSEPORT workers on #{config.scheme}://#{config.host_binding}:#{config.port}" }
 
     worker_count.times do |i|
-      children << Process.new(
+      break if terminating.get != 0_u8
+
+      child = Process.new(
         executable,
         args: raw_args,
-        env: {CLUSTER_WORKER_ENV => (i + 1).to_s},
+        env: {
+          CLUSTER_WORKER_ENV     => (i + 1).to_s,
+          CLUSTER_MASTER_PID_ENV => master_pid,
+        },
         input: Process::Redirect::Inherit,
         output: Process::Redirect::Inherit,
         error: Process::Redirect::Inherit,
       )
+      children_mutex.synchronize { children << child }
+      if terminating.get != 0_u8
+        child.signal(Signal::TERM) rescue nil
+        break
+      end
     end
 
-    children.each &.wait
+    spawned = children_mutex.synchronize { children.dup }
+    if spawned.empty?
+      config.running = false
+      return
+    end
+
+    exits = Channel({Int32, Process::Status}).new(spawned.size)
+    spawned.each_with_index do |child, idx|
+      spawn do
+        exits.send({idx + 1, child.wait})
+      end
+    end
+
+    unexpected_failure = false
+    spawned.size.times do
+      worker_id, status = exits.receive
+      if !status.success? && terminating.get == 0_u8
+        unexpected_failure = true
+        Log.error { "#{config.app_name} cluster worker ##{worker_id} exited unexpectedly (status=#{status.exit_code}); stopping cluster." }
+        if terminating.compare_and_set(0_u8, 1_u8)[1]
+          config.running = false
+          spawned.each do |child|
+            child.signal(Signal::TERM) rescue nil
+          end
+        end
+      end
+    end
+
+    config.running = false
+    exit 1 if unexpected_failure
   end
 
   private def self.setup_404

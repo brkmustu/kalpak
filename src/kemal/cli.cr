@@ -75,12 +75,12 @@ module Kemal
       end
 
       workers = value.to_i?(whitespace: false)
-      if workers && workers >= 1
+      if workers && (1..Config::MAX_WORKERS).includes?(workers)
         @config.workers = workers
         return
       end
 
-      abort %(Invalid workers #{value.inspect}: must be an integer >= 1 or "auto".)
+      abort %(Invalid workers #{value.inspect}: must be an integer between 1 and #{Config::MAX_WORKERS}, or "auto".)
     end
 
     private def parse_worker_mode(value : String) : Nil

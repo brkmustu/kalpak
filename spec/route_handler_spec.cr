@@ -1252,5 +1252,66 @@ describe "Kemal::RouteHandler" do
       end
       64.times { done.receive.should be_true }
     end
+
+    it "does not let glob routes shadow specific fallback dynamic routes" do
+      get "/api/*path" { |env| "glob:#{env.params.url["path"]}" }
+      get "/api/item-:id" { |env| "item:#{env.params.url["id"]}" }
+
+      item_res = call_request_on_app(HTTP::Request.new("GET", "/api/item-42"))
+      item_res.status_code.should eq(200)
+      item_res.body.should eq("item:42")
+
+      glob_res = call_request_on_app(HTTP::Request.new("GET", "/api/other/x"))
+      glob_res.status_code.should eq(200)
+      glob_res.body.should eq("glob:other/x")
+    end
+
+    it "preserves left-to-right precedence on duplicate parameter names" do
+      get "/orgs/:id/users/:id" { |env| env.params.url["id"] }
+
+      res = call_request_on_app(HTTP::Request.new("GET", "/orgs/10/users/99"))
+      res.status_code.should eq(200)
+      res.body.should eq("99")
+    end
+
+    it "does not overwrite an existing dynamic route with a trailing-slash alias" do
+      get "/items/:id" { |env| "no-slash:#{env.params.url["id"]}" }
+      get "/items/:id/" { |env| "with-slash:#{env.params.url["id"]}" }
+
+      res1 = call_request_on_app(HTTP::Request.new("GET", "/items/42"))
+      res1.status_code.should eq(200)
+      res1.body.should eq("no-slash:42")
+
+      res2 = call_request_on_app(HTTP::Request.new("GET", "/items/42/"))
+      res2.status_code.should eq(200)
+      res2.body.should eq("no-slash:42")
+    end
+
+    it "matches empty glob tail on root glob paths" do
+      get "/files/*filepath" { |env| "glob:[#{env.params.url["filepath"]}]" }
+
+      res1 = call_request_on_app(HTTP::Request.new("GET", "/files"))
+      res1.status_code.should eq(200)
+      res1.body.should eq("glob:[]")
+
+      res2 = call_request_on_app(HTTP::Request.new("GET", "/files/"))
+      res2.status_code.should eq(200)
+      res2.body.should eq("glob:[]")
+    end
+
+    it "raises RouteNotFound when always_rescue is disabled after setup" do
+      Kemal.config.setup
+      Kemal.config.always_rescue = false
+
+      io = IO::Memory.new
+      response = HTTP::Server::Response.new(io)
+      context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/missing"), response)
+
+      expect_raises(Kemal::Exceptions::RouteNotFound) do
+        Kemal::RouteHandler::INSTANCE.call(context)
+      end
+    ensure
+      Kemal.config.always_rescue = true
+    end
   end
 end

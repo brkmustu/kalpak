@@ -140,7 +140,7 @@ module Kemal
     property route : Route?
     @inline_params = StaticArray({String, String}, 4).new({"", ""})
     @inline_count : UInt8 = 0_u8
-    @overflow_params : Hash(String, String)? = nil
+    @overflow_params : Array({String, String})? = nil
 
     def initialize(@route : Route? = nil)
     end
@@ -153,20 +153,37 @@ module Kemal
       @route.not_nil!
     end
 
+    def param_count : Int32
+      @inline_count.to_i32 + (@overflow_params.try(&.size) || 0)
+    end
+
     def add_param(key : String, value : String) : Nil
       if @inline_count < MAX_INLINE_PARAMS
         @inline_params[@inline_count] = {key, value}
         @inline_count += 1_u8
       else
-        (@overflow_params ||= Hash(String, String).new)[key] = value
+        (@overflow_params ||= [] of {String, String}) << {key, value}
+      end
+    end
+
+    def truncate_params(count : Int32) : Nil
+      if count <= MAX_INLINE_PARAMS
+        @inline_count = count.to_u8
+        @overflow_params.try(&.clear)
+      elsif overflow = @overflow_params
+        target = count - MAX_INLINE_PARAMS
+        while overflow.size > target
+          overflow.pop
+        end
       end
     end
 
     def build_params_hash? : Hash(String, String)?
-      return nil if @inline_count == 0_u8 && @overflow_params.nil?
-
       overflow = @overflow_params
-      cap = @inline_count.to_i32 + (overflow ? overflow.size : 0)
+      overflow_size = overflow ? overflow.size : 0
+      return nil if @inline_count == 0_u8 && overflow_size == 0
+
+      cap = @inline_count.to_i32 + overflow_size
       hash = Hash(String, String).new(initial_capacity: cap)
       @inline_count.to_i32.times do |i|
         k, v = @inline_params.unsafe_fetch(i)
@@ -278,6 +295,7 @@ module Kemal
           end
         end
 
+        return false if node.route
         node.route = route
         true
       end
@@ -306,6 +324,13 @@ module Kemal
             match.value.route = r
             return true
           end
+          if glob = node.glob_child
+            if r = glob.route
+              match.value.route = r
+              match.value.add_param(glob.param_name, "")
+              return true
+            end
+          end
           return false
         end
 
@@ -325,10 +350,10 @@ module Kemal
         end
 
         if param = node.param_child
-          if match_node(param, path, bytes, next_pos, effective_end, match)
-            match.value.add_param(param.param_name, path.byte_slice(pos, seg_len))
-            return true
-          end
+          saved = match.value.param_count
+          match.value.add_param(param.param_name, path.byte_slice(pos, seg_len))
+          return true if match_node(param, path, bytes, next_pos, effective_end, match)
+          match.value.truncate_params(saved)
         end
 
         if glob = node.glob_child
@@ -345,7 +370,9 @@ module Kemal
       end
 
       private def matches_node?(node : Node, bytes : Bytes, pos : Int32, effective_end : Int32) : Bool
-        return !node.route.nil? if pos >= effective_end
+        if pos >= effective_end
+          return !node.route.nil? || !node.glob_child.try(&.route).nil?
+        end
 
         seg_end = pos
         slash = '/'.ord.to_u8
@@ -417,6 +444,7 @@ module Kemal
       @registered_methods_mask = 0_u8
       @static_routes = StaticArray(Hash(String, Route), KNOWN_METHOD_COUNT).new { Hash(String, Route).new }
       @static_slash_routes = StaticArray(Hash(String, Route), KNOWN_METHOD_COUNT).new { Hash(String, Route).new }
+      @dynamic_routes = StaticArray(Array(Route)?, KNOWN_METHOD_COUNT).new(nil)
       @dynamic_tries = StaticArray(DynamicTrie?, KNOWN_METHOD_COUNT).new(nil)
       @dynamic_fallbacks = StaticArray(Radix::Tree(Route)?, KNOWN_METHOD_COUNT).new(nil)
       @custom_static_routes = Hash(String, Hash(String, Route)).new
@@ -433,6 +461,7 @@ module Kemal
       KNOWN_METHOD_COUNT.times do |i|
         @static_routes.unsafe_fetch(i).clear
         @static_slash_routes.unsafe_fetch(i).clear
+        @dynamic_routes[i] = nil
         @dynamic_tries[i] = nil
         @dynamic_fallbacks[i] = nil
       end
@@ -615,13 +644,13 @@ module Kemal
         # request method is a 405, not a 404.
         allowed = allowed_methods(path)
         unless allowed.empty? || allowed.includes?(method)
-          if eh = @direct_error_handler
+          if Kemal.config.always_rescue && (eh = @direct_error_handler)
             eh.handle_method_not_allowed(context, allowed)
             return context
           end
           raise Kemal::Exceptions::MethodNotAllowed.new(context, allowed)
         end
-        if eh = @direct_error_handler
+        if Kemal.config.always_rescue && (eh = @direct_error_handler)
           eh.handle_route_not_found(context)
           return context
         end
@@ -671,6 +700,15 @@ module Kemal
       index_route(method, path, route)
     end
 
+    private def promote_dynamic_to_fallback(idx : Int32) : Nil
+      @dynamic_tries[idx] = nil
+      tree = Radix::Tree(Route).new
+      if routes = @dynamic_routes[idx]
+        routes.each { |r| tree.add(r.path, r) }
+      end
+      @dynamic_fallbacks[idx] = tree
+    end
+
     private def index_route(method : String, path : String, route : Route) : Nil
       @registered_methods << method
       m = RouteHandler.classify_method(method)
@@ -678,15 +716,16 @@ module Kemal
         idx = m.value.to_i32
         @registered_methods_mask |= (1_u8 << m.value)
         if path.includes?(':') || path.includes?('*')
-          if DynamicTrie.standard_dynamic_path?(path)
+          (@dynamic_routes[idx] ||= [] of Route) << route
+          if tree = @dynamic_fallbacks[idx]
+            tree.add(path, route)
+          elsif DynamicTrie.standard_dynamic_path?(path)
             trie = (@dynamic_tries[idx] ||= DynamicTrie.new)
             unless trie.add(path, route)
-              tree = (@dynamic_fallbacks[idx] ||= Radix::Tree(Route).new)
-              tree.add(path, route)
+              promote_dynamic_to_fallback(idx)
             end
           else
-            tree = (@dynamic_fallbacks[idx] ||= Radix::Tree(Route).new)
-            tree.add(path, route)
+            promote_dynamic_to_fallback(idx)
           end
         else
           @static_routes.unsafe_fetch(idx)[path] = route

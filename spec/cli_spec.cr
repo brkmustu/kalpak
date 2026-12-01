@@ -208,6 +208,11 @@ describe "Kemal::CLI" do
     stderr_w.should contain("Invalid workers")
     stderr_w.should_not contain("Unhandled exception")
 
+    status_high, _, stderr_high = run_cli(["--workers", "100000"])
+    status_high.success?.should be_false
+    stderr_high.should contain("Invalid workers")
+    stderr_high.should_not contain("Unhandled exception")
+
     status_m, _, stderr_m = run_cli(["--worker-mode", "bogus"])
     status_m.success?.should be_false
     stderr_m.should contain("Invalid worker mode")

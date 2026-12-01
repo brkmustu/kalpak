@@ -589,5 +589,35 @@ describe Kemal::StaticFileHandler do
       encoded_traversal.status_code.should eq(302)
       encoded_traversal.headers["Location"].should eq("/etc")
     end
+
+    {% unless flag?(:windows) %}
+      it "guards cache_index against symlink loops and out-of-root symlinks" do
+        root = File.tempname("kalpak-symlink-root")
+        outside = File.tempname("kalpak-symlink-outside")
+        Dir.mkdir_p(root)
+        Dir.mkdir_p(outside)
+
+        File.write(File.join(root, "ok.txt"), "safe")
+        File.write(File.join(outside, "secret.txt"), "top-secret")
+        File.symlink(".", File.join(root, "loop"))
+        File.symlink(outside, File.join(root, "outside"))
+
+        begin
+          Kemal.config.public_folder = root
+          serve_static({"cache_index" => true, "dir_listing" => false, "dir_index" => false})
+          get "/outside/secret.txt" { "route-shadow" }
+
+          ok_res = call_request_on_app(HTTP::Request.new("GET", "/ok.txt"))
+          ok_res.status_code.should eq(200)
+          ok_res.body.should eq("safe")
+
+          route_res = call_request_on_app(HTTP::Request.new("GET", "/outside/secret.txt"))
+          route_res.body.should_not eq("top-secret")
+        ensure
+          FileUtils.rm_rf(root)
+          FileUtils.rm_rf(outside)
+        end
+      end
+    {% end %}
   end
 end

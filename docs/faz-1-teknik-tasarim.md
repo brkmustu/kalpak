@@ -20,26 +20,26 @@ Bu belge, `kalpak` (Kemal `1.15.0` tabanı) projesinde **DSL sadeliğinden, güv
 
 Kod tabanındaki mevcut `spec/` dosyaları ve `1.14–1.15` güvenlik yamaları aşağıdaki sözleşmeleri zorunlu kılar. Faz 1 içindeki hiçbir optimizasyon bu kontratları bozamaz:
 
-1. **Handler Zinciri Boyutu ve Sırası ([config_spec.cr](file:///c:/Users/dsi/source/repos/kalpak/spec/config_spec.cr#L44-L49)):**
+1. **Handler Zinciri Boyutu ve Sırası ([config_spec.cr](../spec/config_spec.cr#L44-L49)):**
    `Kemal.config.setup` sonrası varsayılan zincir + 1 custom handler toplam **7 handler** üretmelidir (`InitHandler`, `RequestLogHandler`, `HeadRequestHandler`, `ExceptionHandler`, `StaticFileHandler`, `<Custom>`, `WebSocketHandler`, `RouteHandler` — `logging = false` iken `spec_helper.cr`'de 6 + 1 = 7). Bu nedenle `WebSocketHandler` ve `StaticFileHandler` zincirden tamamen silinmek yerine **O(1) zero-allocation fast-path** ile atlanmalıdır.
-2. **Varsayılan `Content-Type` ve `Date` Başlıkları ([init_handler_spec.cr](file:///c:/Users/dsi/source/repos/kalpak/spec/init_handler_spec.cr#L4-L24), [README.md](file:///c:/Users/dsi/source/repos/kalpak/README.md#L197)):**
+2. **Varsayılan `Content-Type` ve `Date` Başlıkları ([init_handler_spec.cr](../spec/init_handler_spec.cr#L4-L24), [README.md](../README.md#L197)):**
    `InitHandler`, `Content-Type` ayarlanmamışsa `text/html` atamalı ve `Date` başlığını `Time.utc`'ye en fazla 1 saniye yakın tutmalıdır.
-3. **Spec Sıfırlama API'leri ([spec_helper.cr](file:///c:/Users/dsi/source/repos/kalpak/spec/spec_helper.cr#L142-L148)):**
+3. **Spec Sıfırlama API'leri ([spec_helper.cr](../spec/spec_helper.cr#L142-L148)):**
    `RouteHandler::INSTANCE.routes=`, `cached_routes=`, `FilterHandler::INSTANCE.tree=`, `WebSocketHandler::INSTANCE.routes=` setter'ları ve `Kemal.config.clear` mevcut imzalarıyla çalışmaya devam etmelidir.
-4. **URL Parametre İzolasyonu ([context_spec.cr](file:///c:/Users/dsi/source/repos/kalpak/spec/context_spec.cr#L133-L146)):**
+4. **URL Parametre İzolasyonu ([context_spec.cr](../spec/context_spec.cr#L133-L146)):**
    `URI.decode` işlemi önbelleğe alınmış/paylaşılan route parametre sözlüğünü asla mutasyona uğratmamalıdır.
-5. **Standalone Handler Davranışı ([websocket_handler_spec.cr](file:///c:/Users/dsi/source/repos/kalpak/spec/websocket_handler_spec.cr#L59-L76), [route_handler_spec.cr](file:///c:/Users/dsi/source/repos/kalpak/spec/route_handler_spec.cr#L1043-L1060)):**
+5. **Standalone Handler Davranışı ([websocket_handler_spec.cr](../spec/websocket_handler_spec.cr#L59-L76), [route_handler_spec.cr](../spec/route_handler_spec.cr#L1043-L1060)):**
    `RouteHandler` tek başına (veya `ExceptionHandler` arkasında manuel zincirle) çağrıldığında eşleşmeyen route için `Kemal::Exceptions::RouteNotFound`, yanlış metod için `MethodNotAllowed`, geçersiz request line için `BadRequest` fırlatabilmelidir.
 6. **Güvenlik ve RFC Kontratları:**
-   - **GHSA-x97g-6h7h-q9w6 ([route_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/route_handler.cr#L308-L312), [utils.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/helpers/utils.cr#L33-L76)):** RFC 9110 metod token doğrulaması ve origin-form `/` sınır kontrolü korunur (`GE T/admin` ve `GET/admin /secret` mutlaka `400 Bad Request` + `Connection: close` alır).
-   - **GHSA-89xc-29wg-6mm5 ([filter_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/filter_handler.cr#L75-L120)):** Router filtreleri `ws` handshake'leri dahil korunur.
+   - **GHSA-x97g-6h7h-q9w6 ([route_handler.cr](../src/kemal/route_handler.cr#L308-L312), [utils.cr](../src/kemal/helpers/utils.cr#L33-L76)):** RFC 9110 metod token doğrulaması ve origin-form `/` sınır kontrolü korunur (`GE T/admin` ve `GET/admin /secret` mutlaka `400 Bad Request` + `Connection: close` alır).
+   - **GHSA-89xc-29wg-6mm5 ([filter_handler.cr](../src/kemal/filter_handler.cr#L75-L120)):** Router filtreleri `ws` handshake'leri dahil korunur.
    - **RFC 9110 §15.5.6 (`405 + Allow`)** ve **RFC 10008 (`QUERY` Content-Type zorunluluğu)** birebir korunur.
 
 ---
 
 ## 2. Alt Tasarım 1.1 — Method-Indexed Hibrit Router
 
-**Hedef dosyalar:** [src/kemal/route_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/route_handler.cr), [src/kemal/helpers/utils.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/helpers/utils.cr), [src/kemal/ext/context.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/ext/context.cr)
+**Hedef dosyalar:** [src/kemal/route_handler.cr](../src/kemal/route_handler.cr), [src/kemal/helpers/utils.cr](../src/kemal/helpers/utils.cr), [src/kemal/ext/context.cr](../src/kemal/ext/context.cr)
 
 ### 2.1 Mevcut Sorunlar
 - `lookup_route(verb, path)` her istekte `"/#{verb}#{path}"` String'i allocate ediyor.
@@ -96,7 +96,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
    - Parametreli (`/users/:id`) veya wildcard (`/files/*filepath`) route'lar için iki aşamalı geçiş:
      - *Adım 1 (Hızlı kazanım):* Statik route'lar `@static_routes`'a gider; dinamik route'lar metod bazlı `Radix::Tree(Route)` içinde tutulur. `path` direkt anahtar olarak kullanılır (`"/#{method}#{path}"` birleştirmesi kalkar).
      - *Adım 2 (Tam zero-alloc trie):* `luislavena/radix` her `find` çağrısında `Radix::Result` sınıfı + `Hash(String, String)` allocate ettiği için, Kalpak'a özel `struct RouteMatch` döndüren segment bazlı compressed trie yazılır.
-     - `struct RouteMatch` stack üzerinde taşınır (`getter route : Route?`, `getter param_count : UInt8`, sabit 4 elemanlı `StaticArray({String, String}, 4)` + 4'ten fazla parametre için nadir taşma dizisi). Böylece 1–4 parametreli route'larda (`GET /users/:id`) **sıfır heap tahsisi** ile eşleşme sağlanır; `Hash(String, String)` yalnızca `env.params.url` ilk kez çağrıldığında oluşturulur (bu da [context_spec.cr](file:///c:/Users/dsi/source/repos/kalpak/spec/context_spec.cr#L133-L146) cache izolasyonunu doğal olarak garanti eder, `.dup` gerekmez).
+     - `struct RouteMatch` stack üzerinde taşınır (`getter route : Route?`, `getter param_count : UInt8`, sabit 4 elemanlı `StaticArray({String, String}, 4)` + 4'ten fazla parametre için nadir taşma dizisi). Böylece 1–4 parametreli route'larda (`GET /users/:id`) **sıfır heap tahsisi** ile eşleşme sağlanır; `Hash(String, String)` yalnızca `env.params.url` ilk kez çağrıldığında oluşturulur (bu da [context_spec.cr](../spec/context_spec.cr#L133-L146) cache izolasyonunu doğal olarak garanti eder, `.dup` gerekmez).
 
 3. **405 `Allow` Hesaplama (`allowed_methods(path)`):**
    - `@registered_methods_mask : UInt8` bitmask'i ile kayıtlı bilinen metodlar tutulur.
@@ -110,7 +110,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
 
 ## 3. Alt Tasarım 1.2 — Zero-Cost Middleware Fast-Paths
 
-### 3.1 `WebSocketHandler` ([src/kemal/websocket_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/websocket_handler.cr))
+### 3.1 `WebSocketHandler` ([src/kemal/websocket_handler.cr](../src/kemal/websocket_handler.cr))
 **Mevcut sorun:** Hiç `ws` route'u tanımlı olmasa bile her HTTP isteğinde `context.ws_route_found?` çalışıyor; bu da `"/ws" + path` String'i ve `Radix::Result` allocate ediyor.
 
 **Değişiklik:**
@@ -123,7 +123,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
 - `upgrade_request?` yalnızca `Upgrade` başlığı mevcutsa (`request.headers["Upgrade"]?`) kontrol yaptığı için, normal HTTP API isteklerinde **tek bir hash lookup** dışında sıfır tahsis ve sıfır radix araması yapılır.
 - `FilterHandler#call` içindeki `WebSocketHandler.handshake?(context)` de başına `WebSocketHandler::INSTANCE.has_routes? &&` ekler.
 
-### 3.2 `StaticFileHandler` ([src/kemal/static_file_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/static_file_handler.cr))
+### 3.2 `StaticFileHandler` ([src/kemal/static_file_handler.cr](../src/kemal/static_file_handler.cr))
 **Mevcut sorun:** Varsayılan açık olan `StaticFileHandler`, her `GET`/`HEAD` API isteğinde `URI.decode`, `Path.posix`, `Path#expand`, `File.info?` (`stat` syscall) çalıştırıyor.
 
 **Değişiklik:**
@@ -135,7 +135,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
      - Önce ucuz kontrol: `path == "/"` (index yoksa) veya `!@static_paths.includes?(path)` ve path içinde `.` segmenti (`/.` veya `..`) yoksa **tek bir `Set#includes?` ile sıfır syscall, sıfır `Path` tahsisiyle `call_next(context)`** çağrılır!
      - Path içinde `/./` veya `/../` veya `%2e` gibi non-canonical kalıplar varsa, güvenlik ve yönlendirme sözleşmesini korumak için mevcut `super` / `redirect_non_canonical?` yoluna düşülür.
 
-### 3.3 `InitHandler` ([src/kemal/init_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/init_handler.cr))
+### 3.3 `InitHandler` ([src/kemal/init_handler.cr](../src/kemal/init_handler.cr))
 **Mevcut sorunlar:**
 - Her istekte `Time.utc` çağrısı + atomic `CachedDate` kontrolü.
 - Her istekte tek bir `@in_flight : Atomic(Int32)` üzerinde `add(1)` / `sub(1)` (çok çekirdekte cache-line bouncing).
@@ -148,18 +148,18 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
    - `InitHandler#in_flight` tüm 64 slotu toplar (`sum`), graceful shutdown drain davranışı %100 aynı kalır.
 2. **Arka Plan `Date` Ticker'ı:**
    - `@cached_date : Atomic(String)` tutulur.
-   - İlk `date_header` çağrısında (veya `Kemal.run` açılışında) senkron olarak ilk tarih formatlanıp yazılır (böylece [init_handler_spec.cr](file:///c:/Users/dsi/source/repos/kalpak/spec/init_handler_spec.cr#L14-L24) testinde anında güncel tarih bulunur) ve ardından her 500ms–1000ms'de bir çalışan tek bir arka plan fiber'ı `@cached_date`'i günceller. Sıcak yoldaki her istekten `Time.utc` çağrısı kalkar.
+   - İlk `date_header` çağrısında (veya `Kemal.run` açılışında) senkron olarak ilk tarih formatlanıp yazılır (böylece [init_handler_spec.cr](../spec/init_handler_spec.cr#L14-L24) testinde anında güncel tarih bulunur) ve ardından her 500ms–1000ms'de bir çalışan tek bir arka plan fiber'ı `@cached_date`'i günceller. Sıcak yoldaki her istekten `Time.utc` çağrısı kalkar.
 3. **`Content-Type` Varsayılanı:**
-   - [init_handler_spec.cr#L4-L12](file:///c:/Users/dsi/source/repos/kalpak/spec/init_handler_spec.cr#L4-L12) `InitHandler.call` döndükten hemen sonra `context.response.headers["Content-Type"].should eq "text/html"` beklediği için `InitHandler#call` içindeki atama **kalmalıdır**. Ancak `HTTP::Headers` tarafında `"Content-Type"` yoksa tek seferlik sabit `"text/html"` string literal atanır (zaten tahsis yapmaz).
+   - [init_handler_spec.cr#L4-L12](../spec/init_handler_spec.cr#L4-L12) `InitHandler.call` döndükten hemen sonra `context.response.headers["Content-Type"].should eq "text/html"` beklediği için `InitHandler#call` içindeki atama **kalmalıdır**. Ancak `HTTP::Headers` tarafında `"Content-Type"` yoksa tek seferlik sabit `"text/html"` string literal atanır (zaten tahsis yapmaz).
 
 ---
 
 ## 4. Alt Tasarım 1.3 — Allocation Diyeti
 
-**Hedef dosyalar:** [src/kemal/ext/context.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/ext/context.cr), [src/kemal/param_parser.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/param_parser.cr), [src/kemal/filter_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/filter_handler.cr)
+**Hedef dosyalar:** [src/kemal/ext/context.cr](../src/kemal/ext/context.cr), [src/kemal/param_parser.cr](../src/kemal/param_parser.cr), [src/kemal/filter_handler.cr](../src/kemal/filter_handler.cr)
 
 ### 4.1 `HTTP::Server::Context` Tembel Alanlar ve Streaming JSON
-1. **Lazy `@store` ([context.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/ext/context.cr#L13)):**
+1. **Lazy `@store` ([context.cr](../src/kemal/ext/context.cr#L13)):**
    ```crystal
    @store : Hash(String, StoreTypes)? = nil
 
@@ -179,7 +179,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
    ```
    `env.set` kullanmayan her istek için **1 `Hash` tahsisi ve bucket dizisi tamamen kalkar**.
 
-2. **Streaming `env.json(data)` ([context.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/ext/context.cr#L167-L170)):**
+2. **Streaming `env.json(data)` ([context.cr](../src/kemal/ext/context.cr#L167-L170)):**
    ```crystal
    def json(data, *, content_type : String = "application/json") : Nil
      @response.content_type = content_type
@@ -188,7 +188,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
    ```
    `data.to_json` ara String üretmek yerine doğrudan `HTTP::Server::Response` buffer'ına (`IO`) yazar.
 
-3. **`Context#params` Gereksiz `ws_route_lookup` Kaldırma ([context.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/ext/context.cr#L20-L27)):**
+3. **`Context#params` Gereksiz `ws_route_lookup` Kaldırma ([context.cr](../src/kemal/ext/context.cr#L20-L27)):**
    ```crystal
    def params
      @params ||= begin
@@ -203,7 +203,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
    end
    ```
 
-### 4.2 `Kemal::ParamParser` Tembel Başlatma ([param_parser.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/param_parser.cr#L72-L86))
+### 4.2 `Kemal::ParamParser` Tembel Başlatma ([param_parser.cr](../src/kemal/param_parser.cr#L72-L86))
 Şu an `ParamParser.new` tek bir URL parametresi okumak için bile `@url.dup`, `@query`, `@body`, `@json`, `@files`, `@all_files` olmak üzere 6 nesneyi peşinen allocate ediyor.
 
 **Yeni yapı:**
@@ -227,7 +227,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
   ```
   Örneğin `POST /users/:id?expand=true` sadece `url`, `query` ve `json` kullandığında `@body`, `@files`, `@all_files` **hiç allocate edilmez**. Sadece `params.url["id"]` okuyan bir `GET /users/:id` ise `@query`, `@body`, `@json`, `@files`, `@all_files`'tan **5 nesneyi birden** tasarruf eder.
 
-### 4.3 `FilterHandler` Sıfır-Tahsisli Anahtar ve Hızlı Erken Çıkış ([filter_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/filter_handler.cr))
+### 4.3 `FilterHandler` Sıfır-Tahsisli Anahtar ve Hızlı Erken Çıkış ([filter_handler.cr](../src/kemal/filter_handler.cr))
 - **Sorun:** Her istekte `FilterHandler.filter_key(verb, type)` -> `"#{type}/#{verb}"` ile en az 4 geçici String allocate ediliyor.
 - **Çözüm:**
   - `alias FilterKey = {Symbol, String}` (Crystal'da `Tuple(Symbol, String)` value type'tır; **stack üzerinde yaşar, heap tahsisi = 0 byte**).
@@ -237,7 +237,7 @@ Her HTTP metodu (`0..7`) ve `OTHER` için ayrı tablo tutulur (`StaticArray(Hash
 
 ## 5. Alt Tasarım 1.4 — Non-Raising 404 / 405 Dispatch
 
-**Hedef dosyalar:** [src/kemal/route_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/route_handler.cr), [src/kemal/exception_handler.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/exception_handler.cr), [src/kemal/config.cr](file:///c:/Users/dsi/source/repos/kalpak/src/kemal/config.cr)
+**Hedef dosyalar:** [src/kemal/route_handler.cr](../src/kemal/route_handler.cr), [src/kemal/exception_handler.cr](../src/kemal/exception_handler.cr), [src/kemal/config.cr](../src/kemal/config.cr)
 
 ### 5.1 Tasarım
 Crystal'da `raise` çağrısı `libunwind` ile stack frame taraması ve `Exception` + backtrace array tahsisi yapar. Yoğun 404/tarayıcı trafiğinde önemli CPU maliyeti oluşturur.

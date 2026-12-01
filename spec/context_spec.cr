@@ -144,4 +144,21 @@ describe "Context" do
       second.body.should eq("%2e%2e%2fsecret.txt")
     end
   end
+
+  context "websocket upgrade param isolation" do
+    it "ignores ws route params on non-GET requests with spoofed Upgrade headers" do
+      ws "/items/:ws_id" { }
+      post "/items/:id" do |env|
+        "id=#{env.params.url["id"]}|ws=#{env.params.url["ws_id"]?.inspect}"
+      end
+
+      headers = HTTP::Headers{
+        "Upgrade"    => "websocket",
+        "Connection" => "Upgrade",
+      }
+      response = call_request_on_app(HTTP::Request.new("POST", "/items/42", headers))
+      response.status_code.should eq(200)
+      response.body.should eq("id=42|ws=nil")
+    end
+  end
 end

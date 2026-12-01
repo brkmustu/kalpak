@@ -1,5 +1,8 @@
 module Kemal
   class StaticFileHandler < HTTP::StaticFileHandler
+    private MAX_STATIC_INDEX_DEPTH   =      64
+    private MAX_STATIC_INDEX_ENTRIES = 100_000
+
     @empty_public_dir : Bool = false
     @static_paths : Set(String)? = nil
 
@@ -327,30 +330,89 @@ module Kemal
       config.is_a?(Hash) && config.fetch("cache_index", false)
     end
 
-    private def build_static_index(root : Path) : Set(String)
-      paths = Set(String).new
-      paths << "/"
-      walk_static_dir(root.to_s, "", paths)
+    private def build_static_index(root : Path) : Set(String)?
+      real_root = File.realpath(root.to_s)
+      active_dirs = Set(String){real_root}
+      paths = Set(String){"/"}
+      completed = walk_static_dir(root.to_s, "", real_root, active_dirs, paths, 0)
+      unless completed
+        Log.warn { "Static index exceeded safety limits; falling back to on-demand filesystem lookups" }
+        return nil
+      end
       paths
+    rescue File::Error
+      nil
     end
 
-    private def walk_static_dir(fs_dir : String, url_prefix : String, paths : Set(String)) : Nil
+    private def walk_static_dir(
+      fs_dir : String,
+      url_prefix : String,
+      real_root : String,
+      active_dirs : Set(String),
+      paths : Set(String),
+      depth : Int32,
+    ) : Bool
+      return false if depth >= MAX_STATIC_INDEX_DEPTH || paths.size >= MAX_STATIC_INDEX_ENTRIES
+
       Dir.each_child(fs_dir) do |entry|
+        return false if paths.size >= MAX_STATIC_INDEX_ENTRIES
+
         fs_child = File.join(fs_dir, entry)
-        info = File.info?(fs_child, follow_symlinks: true)
-        next unless info
+        linfo = File.info?(fs_child, follow_symlinks: false)
+        next unless linfo
 
         url_path = "#{url_prefix}/#{entry}"
-        if info.directory?
+        if linfo.symlink?
+          real_target = File.realpath(fs_child) rescue next
+          next unless path_within_root?(real_target, real_root)
+
+          info = File.info?(real_target, follow_symlinks: false)
+          next unless info
+
+          if info.directory?
+            next if active_dirs.includes?(real_target)
+            return false if paths.size + 2 > MAX_STATIC_INDEX_ENTRIES
+
+            paths << url_path
+            paths << "#{url_path}/"
+            active_dirs << real_target
+            begin
+              return false unless walk_static_dir(fs_child, url_path, real_root, active_dirs, paths, depth + 1)
+            ensure
+              active_dirs.delete(real_target)
+            end
+          elsif info.file?
+            paths << url_path
+          end
+        elsif linfo.directory?
+          real_dir = File.realpath(fs_child) rescue next
+          next if active_dirs.includes?(real_dir)
+          return false if paths.size + 2 > MAX_STATIC_INDEX_ENTRIES
+
           paths << url_path
           paths << "#{url_path}/"
-          walk_static_dir(fs_child, url_path, paths)
-        elsif info.file?
+          active_dirs << real_dir
+          begin
+            return false unless walk_static_dir(fs_child, url_path, real_root, active_dirs, paths, depth + 1)
+          ensure
+            active_dirs.delete(real_dir)
+          end
+        elsif linfo.file?
           paths << url_path
         end
       end
+
+      true
     rescue File::Error
       # Ignore unreadable directories at startup; requests for them fall through cleanly.
+      true
+    end
+
+    private def path_within_root?(target : String, real_root : String) : Bool
+      return true if target == real_root
+
+      prefix = real_root.ends_with?(File::SEPARATOR) ? real_root : "#{real_root}#{File::SEPARATOR}"
+      target.starts_with?(prefix)
     end
   end
 end

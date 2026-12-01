@@ -39,10 +39,8 @@ class HTTP::Server
     # when params is accessed after route_found? or route has already been called
     def params
       @params ||= begin
-        if Kemal::WebSocketHandler::INSTANCE.has_routes? &&
-           Kemal::WebSocketHandler.upgrade_request?(@request) &&
-           (ws_lookup = ws_route_lookup).found?
-          Kemal::ParamParser.new(@request, ws_lookup.params)
+        if Kemal::WebSocketHandler.handshake?(self)
+          Kemal::ParamParser.new(@request, ws_route_lookup.params)
         else
           Kemal::ParamParser.new(@request, route_match.build_params_hash?, dup_url: false)
         end

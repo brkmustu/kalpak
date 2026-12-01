@@ -77,6 +77,8 @@ Kemal.config.worker_mode = :processes
 Kemal.run
 ```
 
+> **Cluster & Security Notes:** In `:processes` mode, the `Kemal.run { |config| ... }` block executes once in the cluster master and once in each worker process — keep initialization idempotent and bind `SO_REUSEPORT` only under an isolated OS user/container.
+
 ---
 
 ## Why Kalpak?
@@ -218,6 +220,8 @@ end
 NOTE: `Kemal::InitHandler` presets `Content-Type: text/html` on every response, so an error handler returning anything else has to set the content type itself.
 
 NOTE: Put authentication in `before_all` or in middleware rather than in a path-scoped filter like `before_get "/admin/*"`. Path-scoped filters do not run when no route matches, so a wrong-method request answers `405` with `Allow` — confirming the path exists — without ever reaching the guard.
+
+NOTE: When `Kemal.config.always_rescue` is enabled (the default), `404` and `405` responses are dispatched directly without raising `RouteNotFound` / `MethodNotAllowed`. Custom middleware should inspect `env.response.status_code` after `call_next(env)` rather than rescuing those exceptions.
 
 **What does a user see when a route raises?**
 

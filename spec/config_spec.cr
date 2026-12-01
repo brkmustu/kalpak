@@ -102,6 +102,9 @@ describe "Config" do
     config.reuse_port?.should be_true
 
     expect_raises(ArgumentError) { config.workers = :invalid }
+    expect_raises(ArgumentError) { config.workers = 0 }
+    expect_raises(ArgumentError) { config.workers = -1 }
+    expect_raises(ArgumentError) { config.workers = Kemal::Config::MAX_WORKERS + 1 }
     expect_raises(ArgumentError) { config.worker_mode = :invalid }
 
     config.clear

@@ -306,5 +306,17 @@ describe "Run" do
         process.signal(Signal::KILL) rescue nil
       end
     end
+
+    it "does not treat stray KEMAL_CLUSTER_WORKER without master PID as a cluster worker" do
+      stdout = IO::Memory.new
+      status = Process.run(
+        "crystal",
+        ["eval", %(require "./src/kemal"; puts Kemal.cluster_worker?)],
+        env: {"KEMAL_CLUSTER_WORKER" => "1"},
+        output: stdout,
+      )
+      status.success?.should be_true
+      stdout.to_s.strip.should eq("false")
+    end
   {% end %}
 end
