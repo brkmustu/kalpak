@@ -42,6 +42,18 @@ describe "Response Helpers" do
       client_response.headers["Content-Type"].should eq("application/vnd.api+json")
       client_response.body.should eq(%({"data":[]}))
     end
+
+    it "sets Content-Length instead of chunked Transfer-Encoding" do
+      get "/json-length" do |env|
+        env.json({message: "hello"})
+      end
+
+      request = HTTP::Request.new("GET", "/json-length")
+      client_response = call_request_on_app(request)
+      client_response.headers["Content-Length"]?.should eq("19")
+      client_response.headers["Transfer-Encoding"]?.should be_nil
+      client_response.body.should eq(%({"message":"hello"}))
+    end
   end
 
   describe "#html" do

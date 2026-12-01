@@ -11,6 +11,11 @@ module Kemal
 
   # How often the shutdown drain re-checks the in-flight request count.
   private DRAIN_POLL_INTERVAL = 10.milliseconds
+  private CLUSTER_WORKER_ENV  = "KEMAL_CLUSTER_WORKER"
+
+  def self.cluster_worker? : Bool
+    ENV.has_key?(CLUSTER_WORKER_ENV)
+  end
 
   # Overload of `self.run` with the default startup logging.
   def self.run(port : Int32?, args = ARGV, trap_signal : Bool = true)
@@ -37,14 +42,13 @@ module Kemal
   # signal - and the requests that were being served at that moment have finished,
   # or `Kemal::Config#shutdown_timeout` has elapsed, whichever comes first.
   def self.run(port : Int32? = nil, args = ARGV, trap_signal : Bool = true, &)
+    raw_args = args ? args.dup : ([] of String)
     Kemal::CLI.new args
     config = Kemal.config
     config.setup
     config.port = port if port
 
     setup_404
-    # A test environment does not listen, so it has no signal to trap.
-    setup_trap_signal if trap_signal && config.env != "test"
 
     server = config.server ||= HTTP::Server.new(config.handlers)
 
@@ -56,14 +60,46 @@ module Kemal
     return if !config.running
 
     if config.env != "test"
+      worker_count = config.resolved_workers
+      if config.worker_mode == :processes && worker_count > 1 && !cluster_worker?
+        {% if flag?(:windows) %}
+          abort "Process cluster mode (worker_mode = :processes) is not supported on Windows; use worker_mode = :threads."
+        {% else %}
+          run_cluster_master(config, raw_args, worker_count, trap_signal)
+          return
+        {% end %}
+      elsif config.worker_mode == :threads && worker_count > 1
+        {% if compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
+          Fiber::ExecutionContext.default.resize(worker_count)
+        {% end %}
+      end
+    end
+
+    # A test environment does not listen, so it has no signal to trap.
+    setup_trap_signal if trap_signal && config.env != "test"
+
+    if config.env != "test"
       if !server.each_address { |_| break true }
+        reuse_port = config.reuse_port? || cluster_worker?
         {% if flag?(:without_openssl) %}
-          server.bind_tcp(config.host_binding, config.port)
+          {% if flag?(:windows) %}
+            server.bind_tcp(config.host_binding, config.port)
+          {% else %}
+            server.bind_tcp(config.host_binding, config.port, reuse_port: reuse_port)
+          {% end %}
         {% else %}
           if ssl = config.ssl
-            server.bind_tls(config.host_binding, config.port, ssl)
+            {% if flag?(:windows) %}
+              server.bind_tls(config.host_binding, config.port, ssl)
+            {% else %}
+              server.bind_tls(config.host_binding, config.port, ssl, reuse_port: reuse_port)
+            {% end %}
           else
-            server.bind_tcp(config.host_binding, config.port)
+            {% if flag?(:windows) %}
+              server.bind_tcp(config.host_binding, config.port)
+            {% else %}
+              server.bind_tcp(config.host_binding, config.port, reuse_port: reuse_port)
+            {% end %}
           end
         {% end %}
       end
@@ -116,6 +152,47 @@ module Kemal
       sleep DRAIN_POLL_INTERVAL
       remaining -= DRAIN_POLL_INTERVAL
     end
+  end
+
+  private def self.run_cluster_master(config, raw_args : Array(String), worker_count : Int32, trap_signal : Bool) : Nil
+    executable = Process.executable_path || abort "Cannot spawn cluster workers: Process.executable_path is unavailable."
+    if config.port == 0
+      Log.warn { "Cluster mode with port 0 assigns a distinct ephemeral port per worker; pass an explicit port for SO_REUSEPORT load balancing." }
+    end
+
+    children = Array(Process).new(worker_count)
+    terminating = Atomic(UInt8).new(0_u8)
+
+    if trap_signal
+      Process.on_terminate do
+        if terminating.compare_and_set(0_u8, 1_u8)[1]
+          Log.info { "#{config.app_name} cluster master stopping #{children.size} worker(s)..." } if config.shutdown_message
+          children.each do |child|
+            child.signal(Signal::TERM) rescue nil
+          end
+        else
+          children.each do |child|
+            child.signal(Signal::KILL) rescue nil
+          end
+          exit
+        end
+      end
+    end
+
+    Log.info { "[#{config.env}] #{config.app_name} cluster master spawning #{worker_count} SO_REUSEPORT workers on #{config.scheme}://#{config.host_binding}:#{config.port}" }
+
+    worker_count.times do |i|
+      children << Process.new(
+        executable,
+        args: raw_args,
+        env: {CLUSTER_WORKER_ENV => (i + 1).to_s},
+        input: Process::Redirect::Inherit,
+        output: Process::Redirect::Inherit,
+        error: Process::Redirect::Inherit,
+      )
+    end
+
+    children.each &.wait
   end
 
   private def self.setup_404

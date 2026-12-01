@@ -9,6 +9,9 @@ CLI_APP_SOURCE = <<-'CR'
   Kemal::CLI.new(ARGV)
   puts "port=#{Kemal.config.port}"
   puts "host=#{Kemal.config.host_binding}"
+  puts "workers=#{Kemal.config.workers}"
+  puts "worker_mode=#{Kemal.config.worker_mode}"
+  puts "reuse_port=#{Kemal.config.reuse_port?}"
   CR
 
 CLI_APP_BINARY = File.tempname("kemal-cli-app")
@@ -186,4 +189,28 @@ describe "Kemal::CLI" do
       stderr.should_not contain("SSL configuration error: SSL certificate file not specified")
     end
   {% end %}
+
+  it "parses -w, --workers, --worker-mode, and --reuse-port flags" do
+    status, stdout, _ = run_cli(["-w", "4", "--worker-mode", "processes", "--reuse-port"])
+    status.success?.should be_true
+    stdout.should contain("workers=4")
+    stdout.should contain("worker_mode=processes")
+    stdout.should contain("reuse_port=true")
+
+    status_auto, stdout_auto, _ = run_cli(["--workers", "auto"])
+    status_auto.success?.should be_true
+    stdout_auto.should match(/workers=[1-9]\d*/)
+  end
+
+  it "rejects invalid --workers and --worker-mode values cleanly" do
+    status_w, _, stderr_w = run_cli(["--workers", "0"])
+    status_w.success?.should be_false
+    stderr_w.should contain("Invalid workers")
+    stderr_w.should_not contain("Unhandled exception")
+
+    status_m, _, stderr_m = run_cli(["--worker-mode", "bogus"])
+    status_m.success?.should be_false
+    stderr_m.should contain("Invalid worker mode")
+    stderr_m.should_not contain("Unhandled exception")
+  end
 end

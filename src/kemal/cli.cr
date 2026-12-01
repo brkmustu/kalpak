@@ -32,6 +32,15 @@ module Kemal
         opts.on("-p PORT", "--port PORT", "Port to listen for connections (defaults to #{@config.port})") do |opt_port|
           @config.port = parse_port(opt_port)
         end
+        opts.on("-w WORKERS", "--workers WORKERS", "Number of workers or \"auto\" (defaults to #{@config.workers})") do |opt_workers|
+          parse_workers(opt_workers)
+        end
+        opts.on("--worker-mode MODE", "Worker scaling mode: threads or processes (defaults to #{@config.worker_mode})") do |opt_mode|
+          parse_worker_mode(opt_mode)
+        end
+        opts.on("--reuse-port", "Enable SO_REUSEPORT socket option when supported") do
+          @config.reuse_port = true
+        end
         opts.on("-s", "--ssl", "Enables SSL") do
           @ssl_enabled = true
         end
@@ -57,6 +66,32 @@ module Kemal
       port = value.to_i?(whitespace: false)
       return port if port && VALID_PORTS.includes?(port)
       abort "Invalid port #{value.inspect}: must be an integer between #{VALID_PORTS.begin} and #{VALID_PORTS.end}."
+    end
+
+    private def parse_workers(value : String) : Nil
+      if value == "auto"
+        @config.workers = :auto
+        return
+      end
+
+      workers = value.to_i?(whitespace: false)
+      if workers && workers >= 1
+        @config.workers = workers
+        return
+      end
+
+      abort %(Invalid workers #{value.inspect}: must be an integer >= 1 or "auto".)
+    end
+
+    private def parse_worker_mode(value : String) : Nil
+      case value
+      when "threads"
+        @config.worker_mode = :threads
+      when "processes"
+        @config.worker_mode = :processes
+      else
+        abort %(Invalid worker mode #{value.inspect}: must be "threads" or "processes".)
+      end
     end
 
     private def configure_ssl

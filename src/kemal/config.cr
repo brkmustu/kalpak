@@ -23,6 +23,9 @@ module Kemal
 
     property app_name, host_binding, ssl, port, env, public_folder, logging, running
     property always_rescue, server : HTTP::Server?, extra_options, shutdown_message
+    property workers : Int32
+    getter worker_mode : Symbol
+    property? reuse_port : Bool
     # How long `Kemal.run` waits, once the server has been stopped, for the requests
     # that were being served at that moment to finish. Nothing in flight: it returns at
     # once. Still something in flight when the time is up: it logs a warning and returns
@@ -112,6 +115,27 @@ module Kemal
       @max_ranges = 16
       @websocket_allowed_origins = [] of String
       @show_exceptions = nil
+      @workers = 1
+      @worker_mode = :threads
+      @reuse_port = false
+    end
+
+    def workers=(value : Symbol) : Int32
+      raise ArgumentError.new("Invalid workers value #{value.inspect}: expected :auto") unless value == :auto
+
+      @workers = System.cpu_count.to_i32
+    end
+
+    def worker_mode=(mode : Symbol) : Symbol
+      unless mode.in?(:threads, :processes)
+        raise ArgumentError.new("Invalid worker_mode #{mode.inspect}: expected :threads or :processes")
+      end
+
+      @worker_mode = mode
+    end
+
+    def resolved_workers : Int32
+      @workers > 0 ? @workers : System.cpu_count.to_i32
     end
 
     @[Deprecated("Use standard library Log")]
@@ -158,6 +182,9 @@ module Kemal
       @max_ranges = 16
       @websocket_allowed_origins = [] of String
       @show_exceptions = nil
+      @workers = 1
+      @worker_mode = :threads
+      @reuse_port = false
       Kemal::RouteHandler::INSTANCE.direct_error_handler = nil
       HANDLERS.clear
       CUSTOM_HANDLERS.clear

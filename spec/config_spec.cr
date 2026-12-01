@@ -85,4 +85,28 @@ describe "Config" do
     config.app_name = "testapp"
     config.app_name.should eq "testapp"
   end
+
+  it "configures multi-core workers, worker_mode, and reuse_port with safe defaults" do
+    config = Kemal::Config.new
+    config.workers.should eq 1
+    config.worker_mode.should eq :threads
+    config.reuse_port?.should be_false
+
+    config.workers = :auto
+    config.workers.should be >= 1
+    config.resolved_workers.should eq config.workers
+
+    config.worker_mode = :processes
+    config.worker_mode.should eq :processes
+    config.reuse_port = true
+    config.reuse_port?.should be_true
+
+    expect_raises(ArgumentError) { config.workers = :invalid }
+    expect_raises(ArgumentError) { config.worker_mode = :invalid }
+
+    config.clear
+    config.workers.should eq 1
+    config.worker_mode.should eq :threads
+    config.reuse_port?.should be_false
+  end
 end

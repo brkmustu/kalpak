@@ -36,13 +36,54 @@ struct PostNameInput
   getter name : String?
 end
 
-{% if compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
-  if workers = ENV["BENCH_WORKERS"]?.try(&.to_i?)
-    Fiber::ExecutionContext.default.resize(workers) if workers > 0
+class NoFlushIO < IO
+  def initialize(@io : IO)
   end
-{% end %}
+
+  def read(slice : Bytes) : Int32
+    raise NotImplementedError.new("read")
+  end
+
+  def write(slice : Bytes) : Nil
+    @io.write(slice)
+  end
+
+  def flush : Nil
+  end
+end
 
 port = ENV["PORT"]?.try(&.to_i?) || 3002
+workers = ENV["BENCH_WORKERS"]?.try(&.to_i?) || 1
+worker_mode = ENV["BENCH_WORKER_MODE"]? || "threads"
+is_worker = ENV.has_key?("STDLIB_CLUSTER_WORKER")
+
+if worker_mode == "processes" && workers > 1 && !is_worker
+  executable = Process.executable_path || abort "Missing executable path"
+  children = Array(Process).new(workers)
+  Process.on_terminate do
+    children.each { |c| c.signal(Signal::TERM) rescue nil }
+    exit
+  end
+  workers.times do |i|
+    children << Process.new(
+      executable,
+      env: {"STDLIB_CLUSTER_WORKER" => (i + 1).to_s},
+      input: Process::Redirect::Inherit,
+      output: Process::Redirect::Inherit,
+      error: Process::Redirect::Inherit,
+    )
+  end
+  puts "[stdlib] cluster master spawned #{workers} workers on http://127.0.0.1:#{port}"
+  STDOUT.flush
+  children.each &.wait
+  exit 0
+end
+
+{% if compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
+  if worker_mode == "threads" && workers > 1
+    Fiber::ExecutionContext.default.resize(workers)
+  end
+{% end %}
 
 server = HTTP::Server.new do |context|
   req = context.request
@@ -55,7 +96,7 @@ server = HTTP::Server.new do |context|
     res << "Hello, World!"
   elsif method == "GET" && path == "/json"
     res.content_type = "application/json"
-    MessagePayload.new("Hello, World!").to_json(res)
+    MessagePayload.new("Hello, World!").to_json(NoFlushIO.new(res))
   elsif method == "GET" && path.starts_with?("/users/")
     id = path[7..]
     if id.empty? || id.includes?('/')
@@ -64,7 +105,7 @@ server = HTTP::Server.new do |context|
       res << "Not Found"
     else
       res.content_type = "application/json"
-      UserIdPayload.new(id).to_json(res)
+      UserIdPayload.new(id).to_json(NoFlushIO.new(res))
     end
   elsif method == "POST" && path.starts_with?("/users/")
     id = path[7..]
@@ -80,7 +121,7 @@ server = HTTP::Server.new do |context|
         name = parsed.name || ""
       end
       res.content_type = "application/json"
-      UserPostPayload.new(id, expand, name).to_json(res)
+      UserPostPayload.new(id, expand, name).to_json(NoFlushIO.new(res))
     end
   else
     res.status_code = 404
@@ -89,7 +130,7 @@ server = HTTP::Server.new do |context|
   end
 end
 
-address = server.bind_tcp("127.0.0.1", port)
+address = server.bind_tcp("127.0.0.1", port, reuse_port: is_worker || worker_mode == "processes")
 puts "[stdlib] listening on http://#{address}"
 STDOUT.flush
 server.listen

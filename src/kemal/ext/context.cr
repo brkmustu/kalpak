@@ -5,6 +5,25 @@
 # Instances of this class are passed to an `HTTP::Server` handler.
 class HTTP::Server
   class Context
+    # Prevents `JSON::Builder#end_document` from flushing `HTTP::Server::Response`
+    # prematurely, which would force `Transfer-Encoding: chunked` instead of
+    # `Content-Length` and trigger TCP Nagle + Delayed-ACK stalls.
+    private class NoFlushIO < IO
+      def initialize(@io : IO)
+      end
+
+      def read(slice : Bytes) : Int32
+        raise NotImplementedError.new("read")
+      end
+
+      def write(slice : Bytes) : Nil
+        @io.write(slice)
+      end
+
+      def flush : Nil
+      end
+    end
+
     # :nodoc:
     STORE_MAPPINGS = [Nil, String, Int32, Int64, Float64, Bool]
 
@@ -180,7 +199,7 @@ class HTTP::Server
     # ```
     def json(data, *, content_type : String = "application/json") : Nil
       @response.content_type = content_type
-      data.to_json(@response)
+      data.to_json(NoFlushIO.new(@response))
     end
 
     # Sends an HTML response with the proper `Content-Type` header.

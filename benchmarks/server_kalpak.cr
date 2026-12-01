@@ -30,18 +30,17 @@ struct UserPostPayload
   end
 end
 
-{% if compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
-  if workers = ENV["BENCH_WORKERS"]?.try(&.to_i?)
-    Fiber::ExecutionContext.default.resize(workers) if workers > 0
-  end
-{% end %}
-
 port = ENV["PORT"]?.try(&.to_i?) || 3000
+workers = ENV["BENCH_WORKERS"]?.try(&.to_i?) || 1
+worker_mode = ENV["BENCH_WORKER_MODE"]? == "processes" ? :processes : :threads
 
 Kemal.config.env = "production"
+Kemal.config.host_binding = ENV["HOST"]? || "127.0.0.1"
 Kemal.config.logging = ENV["BENCH_LOGGING"]? == "true"
 Kemal.config.serve_static = ENV["BENCH_STATIC"]? == "true"
 Kemal.config.shutdown_message = false
+Kemal.config.workers = workers
+Kemal.config.worker_mode = worker_mode
 
 get "/" do |env|
   env.text("Hello, World!", content_type: "text/plain")

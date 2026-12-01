@@ -48,6 +48,41 @@ SHUTDOWN_APP_SOURCE = <<-'CR'
 SHUTDOWN_APP_BINARY = File.tempname("kemal-shutdown-app")
 at_exit { File.delete(SHUTDOWN_APP_BINARY) if File.exists?(SHUTDOWN_APP_BINARY) }
 
+CLUSTER_APP_SOURCE = <<-'CR'
+  require "../src/kemal"
+
+  Kemal.config.env = "development"
+  Kemal.config.logging = false
+  Kemal.config.shutdown_timeout = 2.seconds
+  Kemal.config.host_binding = "127.0.0.1"
+  Kemal.config.port = ENV["CLUSTER_PORT"].to_i
+  Kemal.config.workers = 2
+  Kemal.config.worker_mode = :processes
+
+  get "/ping" do
+    "pong"
+  end
+
+  Kemal.run(args: nil)
+  CR
+CLUSTER_APP_BINARY = File.tempname("kemal-cluster-app")
+at_exit { File.delete(CLUSTER_APP_BINARY) if File.exists?(CLUSTER_APP_BINARY) }
+
+private def cluster_app_binary : String
+  return CLUSTER_APP_BINARY if File.exists?(CLUSTER_APP_BINARY)
+
+  source = File.tempname("cluster_app", ".cr", dir: __DIR__)
+  File.write(source, CLUSTER_APP_SOURCE)
+  stderr = IO::Memory.new
+  begin
+    status = Process.run("crystal", ["build", source, "-o", CLUSTER_APP_BINARY], error: stderr)
+  ensure
+    File.delete(source)
+  end
+  fail("could not build the cluster app:\n#{stderr}") unless status.success?
+  CLUSTER_APP_BINARY
+end
+
 private def shutdown_app_binary : String
   return SHUTDOWN_APP_BINARY if File.exists?(SHUTDOWN_APP_BINARY)
 
@@ -244,4 +279,32 @@ describe "Run" do
       end
       CR
   end
+
+  {% unless flag?(:windows) %}
+    it "runs SO_REUSEPORT multi-process cluster and shuts down cleanly on SIGTERM" do
+      probe = TCPServer.new("127.0.0.1", 0)
+      port = probe.local_address.port
+      probe.close
+
+      process = Process.new(cluster_app_binary, env: {"CLUSTER_PORT" => port.to_s}, output: :pipe, error: :pipe)
+      begin
+        body = nil
+        50.times do
+          res = HTTP::Client.get("http://127.0.0.1:#{port}/ping") rescue nil
+          if res && res.status_code == 200
+            body = res.body
+            break
+          end
+          sleep 50.milliseconds
+        end
+        body.should eq("pong")
+
+        process.signal(Signal::TERM)
+        _, _, exited = finish(process)
+        exited.should be_true
+      ensure
+        process.signal(Signal::KILL) rescue nil
+      end
+    end
+  {% end %}
 end
