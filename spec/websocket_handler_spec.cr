@@ -524,4 +524,15 @@ describe "Kemal::WebSocketHandler" do
     client_response.status_code.should eq(401)
     client_response.body.should eq("auth required")
   end
+
+  it "tracks has_routes? across registration and reset" do
+    handler = Kemal::WebSocketHandler::INSTANCE
+    handler.has_routes?.should be_false
+
+    ws("/chat") { }
+    handler.has_routes?.should be_true
+
+    handler.routes = Radix::Tree(Kemal::WebSocket).new
+    handler.has_routes?.should be_false
+  end
 end

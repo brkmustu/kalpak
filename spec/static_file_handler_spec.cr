@@ -546,4 +546,48 @@ describe Kemal::StaticFileHandler do
     response = handle HTTP::Request.new("GET", "/dir/nested/path/")
     response.status_code.should eq(200)
   end
+
+  describe "fast-path optimizations" do
+    it "serves indexed static files and falls through to routes when cache_index is enabled" do
+      Kemal.config.public_folder = "#{__DIR__}/static"
+      serve_static({"cache_index" => true, "dir_listing" => false, "dir_index" => false})
+      get "/api/users/:id" { |env| "user:#{env.params.url["id"]}" }
+      get "/u/:id" { |env| env.params.url["id"] }
+
+      static_res = call_request_on_app(HTTP::Request.new("GET", "/dir/test.txt"))
+      static_res.status_code.should eq(200)
+      static_res.body.should eq(File.read("#{__DIR__}/static/dir/test.txt"))
+
+      api_res = call_request_on_app(HTTP::Request.new("GET", "/api/users/42"))
+      api_res.status_code.should eq(200)
+      api_res.body.should eq("user:42")
+
+      traversal_res = call_request_on_app(HTTP::Request.new("GET", "/../../../etc/passwd"))
+      traversal_res.status_code.should eq(302)
+
+      encoded_traversal = call_request_on_app(HTTP::Request.new("GET", "/u/..%2F..%2Fetc"))
+      encoded_traversal.status_code.should eq(302)
+      encoded_traversal.headers["Location"].should eq("/etc")
+    end
+
+    it "skips filesystem lookups in production when public_folder does not exist while keeping traversal protection" do
+      Kemal.config.env = "production"
+      Kemal.config.public_folder = File.join(Dir.tempdir, "kalpak-missing-public-#{Process.pid}")
+      get "/" { "home" }
+      get "/api/ping" { "pong" }
+      get "/u/:id" { |env| env.params.url["id"] }
+
+      root_res = call_request_on_app(HTTP::Request.new("GET", "/"))
+      root_res.status_code.should eq(200)
+      root_res.body.should eq("home")
+
+      ping_res = call_request_on_app(HTTP::Request.new("GET", "/api/ping"))
+      ping_res.status_code.should eq(200)
+      ping_res.body.should eq("pong")
+
+      encoded_traversal = call_request_on_app(HTTP::Request.new("GET", "/u/..%2F..%2Fetc"))
+      encoded_traversal.status_code.should eq(302)
+      encoded_traversal.headers["Location"].should eq("/etc")
+    end
+  end
 end

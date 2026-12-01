@@ -1,6 +1,23 @@
 module Kemal
   class StaticFileHandler < HTTP::StaticFileHandler
+    @empty_public_dir : Bool = false
+    @static_paths : Set(String)? = nil
+
+    def initialize(public_dir : String, fallthrough : Bool = true, directory_listing : Bool = true)
+      super(public_dir, fallthrough: fallthrough, directory_listing: directory_listing)
+      if !Dir.exists?(@public_dir)
+        @empty_public_dir = Kemal.config.env == "production"
+      elsif cache_index_enabled?
+        @static_paths = build_static_index(@public_dir)
+      end
+    end
+
     {% if compare_versions(Crystal::VERSION, "1.17.0") >= 0 %}
+      def call(context : HTTP::Server::Context)
+        return call_next(context) if fast_skip?(context)
+        super
+      end
+
       private def directory_index(context : HTTP::Server::Context, request_path : Path, file_path : Path)
         config = Kemal.config.serve_static
         unless config.is_a?(Hash)
@@ -110,6 +127,7 @@ module Kemal
       end
     {% else %}
       def call(context : HTTP::Server::Context)
+        return call_next(context) if fast_skip?(context)
         return call_next(context) if context.request.path.not_nil! == "/"
 
         case context.request.method
@@ -265,6 +283,74 @@ module Kemal
       # A `304` names the validator of the representation it stands for.
       context.response.headers["Etag"] = selected
       true
+    end
+
+    private def fast_skip?(context : HTTP::Server::Context) : Bool
+      return false unless @fallthrough
+
+      method = context.request.method
+      return true if method != "GET" && method != "HEAD"
+
+      path = context.request.path
+      return false unless safe_plain_path?(path)
+      return true if path == "/" && !directory_paths_served?
+      return true if @empty_public_dir
+
+      if index = @static_paths
+        return !index.includes?(path)
+      end
+
+      false
+    end
+
+    # Zero-allocation check for clean origin-form paths free of NUL, percent-escapes,
+    # backslashes, repeated slashes, or dot segments so traversal/canonical redirects
+    # still fall back to the full handler.
+    private def safe_plain_path?(path : String) : Bool
+      return false if path.empty?
+
+      bytes = path.to_slice
+      return false unless bytes.unsafe_fetch(0) == '/'.ord.to_u8
+
+      prev = 0_u8
+      bytes.each do |byte|
+        return false if byte == 0_u8 || byte == '%'.ord.to_u8 || byte == '\\'.ord.to_u8
+        return false if prev == '/'.ord.to_u8 && (byte == '/'.ord.to_u8 || byte == '.'.ord.to_u8)
+        prev = byte
+      end
+
+      true
+    end
+
+    private def cache_index_enabled? : Bool
+      config = Kemal.config.serve_static
+      config.is_a?(Hash) && config.fetch("cache_index", false)
+    end
+
+    private def build_static_index(root : Path) : Set(String)
+      paths = Set(String).new
+      paths << "/"
+      walk_static_dir(root.to_s, "", paths)
+      paths
+    end
+
+    private def walk_static_dir(fs_dir : String, url_prefix : String, paths : Set(String)) : Nil
+      Dir.each_child(fs_dir) do |entry|
+        fs_child = File.join(fs_dir, entry)
+        info = File.info?(fs_child, follow_symlinks: true)
+        next unless info
+
+        url_path = "#{url_prefix}/#{entry}"
+        if info.directory?
+          paths << url_path
+          paths << "#{url_path}/"
+          walk_static_dir(fs_child, url_path, paths)
+        elsif info.file?
+          paths << url_path
+        end
+      end
+    rescue File::Error
+      # Ignore unreadable directories at startup; requests for them fall through cleanly.
     end
   end
 end

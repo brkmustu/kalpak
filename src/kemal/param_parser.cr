@@ -62,21 +62,28 @@ module Kemal
     # :nodoc:
     alias AllParamTypes = String | Int64 | Float64 | Bool | Hash(String, JSON::Any) | Array(JSON::Any)?
 
+    @url : Hash(String, String)?
+    @query : HTTP::Params?
+    @body : HTTP::Params?
+    @json : Hash(String, AllParamTypes)?
+    @files : Hash(String, FileUpload)?
+    @all_files : Hash(String, Array(FileUpload))?
+
     # Files uploaded under a `name[]` field, every part of each. Parses the request body
     # on first access, like `files`.
-    def all_files
+    def all_files : Hash(String, Array(FileUpload))
       files
-      @all_files
+      @all_files ||= {} of String => Array(FileUpload)
     end
 
-    def initialize(@request : HTTP::Request, url : Hash(String, String) = {} of String => String)
+    def initialize(@request : HTTP::Request, url : Hash(String, String)? = nil)
       # Own a copy so in-place URI decode cannot mutate a shared/cached Radix params hash.
-      @url = url.dup
-      @query = HTTP::Params.new({} of String => Array(String))
-      @body = HTTP::Params.new({} of String => Array(String))
-      @json = {} of String => AllParamTypes
-      @files = {} of String => FileUpload
-      @all_files = {} of String => Array(FileUpload)
+      @url = (url && !url.empty?) ? url.dup : nil
+      @query = nil
+      @body = nil
+      @json = nil
+      @files = nil
+      @all_files = nil
       @url_parsed = false
       @query_parsed = false
       @body_parsed = false
@@ -125,17 +132,19 @@ module Kemal
     end
 
     def cleanup_temporary_files
-      return if @files.empty? && @all_files.empty?
-
-      @files.each_value &.cleanup
-      @all_files.each_value do |file_uploads|
-        file_uploads.each &.cleanup
+      if files = @files
+        files.each_value &.cleanup
+      end
+      if all_files = @all_files
+        all_files.each_value do |file_uploads|
+          file_uploads.each &.cleanup
+        end
       end
     end
 
     # Updates url params (e.g. after request method override). Used by Context#invalidate_route_cache.
     def update_url_params(new_url : Hash(String, String))
-      @url = new_url.dup
+      @url = new_url.empty? ? nil : new_url.dup
       @url_parsed = false
     end
 
@@ -149,12 +158,12 @@ module Kemal
     {% for method in PARTS %}
       def {{ method.id }}
         # check memoization
-        return @{{ method.id }} if @{{ method.id }}_parsed
+        return @{{ method.id }}.not_nil! if @{{ method.id }}_parsed
 
         parse_{{ method.id }}
         # memoize
         @{{ method.id }}_parsed = true
-        @{{ method.id }}
+        @{{ method.id }}.not_nil!
       end
     {% end %}
 
@@ -164,6 +173,9 @@ module Kemal
         @body = parse_part(raw_body)
       when MULTIPART_FORM
         parse_files
+        @body ||= HTTP::Params.new({} of String => Array(String))
+      else
+        @body = HTTP::Params.new({} of String => Array(String))
       end
     end
 
@@ -172,7 +184,11 @@ module Kemal
     end
 
     private def parse_url
-      @url.each { |key, value| @url[key] = unescape_url_param(value) }
+      if url = @url
+        url.each { |key, value| url[key] = unescape_url_param(value) }
+      else
+        @url = {} of String => String
+      end
     end
 
     private def parse_files
@@ -199,21 +215,23 @@ module Kemal
           end
 
           if name.ends_with?("[]")
-            @all_files[name] ||= [] of FileUpload
-            @all_files[name] << FileUpload.new(upload)
+            all_files = (@all_files ||= {} of String => Array(FileUpload))
+            (all_files[name] ||= [] of FileUpload) << FileUpload.new(upload)
           else
             # A later part with the same name replaces the earlier one. The replaced
             # upload leaves the parser here and is no longer reachable by cleanup, so it
             # is unwound now rather than left on disk.
-            @files[name]?.try &.cleanup
-            @files[name] = FileUpload.new(upload)
+            files = (@files ||= {} of String => FileUpload)
+            files[name]?.try &.cleanup
+            files[name] = FileUpload.new(upload)
           end
         else
-          @body.add(name, read_body_with_limit(upload.body, multipart_form_field_limit))
+          (@body ||= HTTP::Params.new({} of String => Array(String))).add(name, read_body_with_limit(upload.body, multipart_form_field_limit))
         end
         in_part = false
       end
 
+      @files ||= {} of String => FileUpload
       @files_parsed = true
     rescue ex : Exceptions::PayloadTooLarge | IO::Error
       raise ex
@@ -235,6 +253,7 @@ module Kemal
     # - If request body is a JSON `Hash` then all the params are parsed and added into `params`.
     # - If request body is a JSON `Array` it's added into `params` as `_json` and can be accessed like `params["_json"]`.
     private def parse_json
+      json_hash = (@json ||= {} of String => AllParamTypes)
       return unless json_body?
 
       body_str = raw_body
@@ -243,10 +262,10 @@ module Kemal
       case json = JSON.parse(body_str).raw
       when Hash
         json.each do |key, value|
-          @json[key] = value.raw
+          json_hash[key] = value.raw
         end
       when Array
-        @json["_json"] = json
+        json_hash["_json"] = json
       else
         # Ignore non Array or Hash json values
       end

@@ -3,14 +3,21 @@ module Kemal
     include HTTP::Handler
 
     INSTANCE = new
-    property routes
+    getter routes
+    getter? has_routes : Bool
 
     def initialize
       @routes = Radix::Tree(WebSocket).new
+      @has_routes = false
+    end
+
+    def routes=(routes : Radix::Tree(WebSocket))
+      @routes = routes
+      @has_routes = has_any_routes?(routes.root)
     end
 
     def call(context : HTTP::Server::Context)
-      return call_next(context) unless context.ws_route_found? && WebSocketHandler.upgrade_request?(context.request)
+      return call_next(context) unless @has_routes && WebSocketHandler.upgrade_request?(context.request) && context.ws_route_found?
       # A `before_all` filter that already answered - a `halt` with 401 - leaves
       # nothing to upgrade. The stdlib handler would try anyway, hit the closed
       # response and raise; the client had its answer, the log got a spurious error.
@@ -59,12 +66,18 @@ module Kemal
     # upgrade headers to a `ws` route. `Kemal::FilterHandler` asks too, to run
     # the route's `GET` filters before the upgrade.
     def self.handshake?(context : HTTP::Server::Context) : Bool
-      context.request.method == "GET" && context.ws_route_found? && upgrade_request?(context.request)
+      INSTANCE.has_routes? && context.request.method == "GET" && upgrade_request?(context.request) && context.ws_route_found?
     end
 
     private def add_to_radix_tree(path, websocket)
       node = radix_path "ws", path
+      @has_routes = true
       @routes.add node, websocket
+    end
+
+    private def has_any_routes?(node : Radix::Node(WebSocket)) : Bool
+      return true unless node.payload?.nil?
+      node.children.any? { |child| has_any_routes?(child) }
     end
 
     private def radix_path(method, path)

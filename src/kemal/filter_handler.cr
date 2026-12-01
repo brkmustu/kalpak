@@ -204,7 +204,7 @@ module Kemal
 
       if route = Kemal::RouteHandler::INSTANCE.route_on_path(context.request.path)
         route.filters
-      elsif context.ws_route_found?
+      elsif Kemal::WebSocketHandler::INSTANCE.has_routes? && context.ws_route_found?
         context.websocket.filters
       end
     end

@@ -260,7 +260,7 @@ module Kemal
         end
       end
 
-      if !methods.includes?("GET") && Kemal::WebSocketHandler::INSTANCE.lookup_ws_route(path).found?
+      if !methods.includes?("GET") && Kemal::WebSocketHandler::INSTANCE.has_routes? && Kemal::WebSocketHandler::INSTANCE.lookup_ws_route(path).found?
         methods.unshift("GET")
       end
 

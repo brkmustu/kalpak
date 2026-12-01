@@ -10,7 +10,7 @@ class HTTP::Server
 
     macro finished
       alias StoreTypes = Union({{ STORE_MAPPINGS.splat }})
-      @store = {} of String => StoreTypes
+      @store : Hash(String, StoreTypes)?
       @cached_route_lookup : Radix::Result(Kemal::Route)?
       @cached_ws_route_lookup : Radix::Result(Kemal::WebSocket)?
     end
@@ -18,11 +18,14 @@ class HTTP::Server
     # Optimized: Use cached lookup results to avoid redundant route lookups
     # when params is accessed after route_found? or route has already been called
     def params
-      ws_lookup = ws_route_lookup
-      if ws_lookup.found?
-        @params ||= Kemal::ParamParser.new(@request, ws_lookup.params)
-      else
-        @params ||= Kemal::ParamParser.new(@request, route_lookup.params)
+      @params ||= begin
+        if Kemal::WebSocketHandler::INSTANCE.has_routes? &&
+           Kemal::WebSocketHandler.upgrade_request?(@request) &&
+           (ws_lookup = ws_route_lookup).found?
+          Kemal::ParamParser.new(@request, ws_lookup.params)
+        else
+          Kemal::ParamParser.new(@request, route_lookup.params)
+        end
       end
     end
 
@@ -103,15 +106,19 @@ class HTTP::Server
     end
 
     def get(name : String)
-      @store[name]
+      if store = @store
+        store[name]
+      else
+        raise KeyError.new("Missing hash key: #{name.inspect}")
+      end
     end
 
     def set(name : String, value : StoreTypes)
-      @store[name] = value
+      (@store ||= {} of String => StoreTypes)[name] = value
     end
 
     def get?(name : String)
-      @store[name]?
+      @store.try(&.[name]?)
     end
 
     # Sets the response status code and returns self for chaining.
@@ -166,7 +173,7 @@ class HTTP::Server
     # ```
     def json(data, *, content_type : String = "application/json") : Nil
       @response.content_type = content_type
-      @response << data.to_json
+      data.to_json(@response)
     end
 
     # Sends an HTML response with the proper `Content-Type` header.
